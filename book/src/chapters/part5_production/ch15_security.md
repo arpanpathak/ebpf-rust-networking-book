@@ -109,12 +109,13 @@ difference is the subject: instead of packets, the subject is processes
 and syscalls - the cgroup hooks of Chapter 9 and the tracepoints of
 Chapter 7, applied to `execve`, `open`, `connect`, `write`.
 
+**Source:** [code/ch15_security/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch15_security/kernel/src/main.rs)
+
 ```rust
 // code/ch15_security/kernel/src/main.rs
-// A minimal runtime-security probe: trace every execve with the process
-// identity, and let userspace decide what to do with the stream.
-// This is the Falco/Tetragon shape in miniature - the kernel produces,
-// userspace decides.
+// A minimal runtime-security probe: stream execve events to the ring.
+// The Falco/Tetragon shape in miniature - kernel produces, userspace
+// decides (Ch.15.4).
 #![no_std]
 #![no_main]
 
@@ -124,37 +125,35 @@ use aya_bpf::{
     programs::TracePointContext,
 };
 
+const PID_OFF: usize = 0;   // sched/sched_process_exec argument block
+const COMM_OFF: usize = 16;
+
 #[repr(C)]
 pub struct ExecEvent {
-    pub pid: u32,        // pid of the exec'ing process
-    pub ppid: u32,       // parent pid
-    pub uid: u32,        // user id
-    pub comm: [u8; 16],  // process name
+    pub pid: u32,       // pid of the exec'ing process
+    pub uid: u32,       // user id (filled by the real agent from the task)
+    pub comm: [u8; 16], // process name
 }
 #[map]
 static EXECS: RingBuf = RingBuf::with_max_entries(8192, 0);
 
-// sched:sched_process_exec fires on every execve, with a stable argument
-// block: (pid, old_pid, comm, ...). The pid fields are in the first
-// 16 bytes of the tracepoint data.
 #[tracepoint]
 pub fn sched_process_exec(ctx: TracePointContext) -> i32 {
-    let pid: u32 = unsafe { ctx.read_at(0)? };
-    let _old_pid: u32 = unsafe { ctx.read_at(4)? };
-    let comm: [u8; 16] = unsafe { ctx.read_at(16)? };
-
-    if let Ok(entry) = EXECS.reserve::<ExecEvent>(0) {
-        unsafe {
-            entry.write(ExecEvent {
-                pid,
-                ppid: 0, // filled from the task in the real agent
-                uid: 0,  // ditto
-                comm,
-            });
-        }
-        entry.submit(0);
-    }
+    let Ok(ev) = try_exec(&ctx) else {
+        return 0; // truncated tracepoint block: skip
+    };
+    let Ok(entry) = EXECS.reserve::<ExecEvent>(0) else {
+        return 0; // ring full: drop the event
+    };
+    unsafe { entry.write(ev) };
+    entry.submit(0);
     0
+}
+
+fn try_exec(ctx: &TracePointContext) -> Result<ExecEvent, i32> {
+    let pid: u32 = unsafe { ctx.read_at(PID_OFF)? };
+    let comm: [u8; 16] = unsafe { ctx.read_at(COMM_OFF)? };
+    Ok(ExecEvent { pid, uid: 0, comm })
 }
 
 #[panic_handler]
@@ -181,6 +180,27 @@ therefore ship their own identity: a pinned program, a version in a map,
 an audit log in the ring. When the capstone (Chapter 16) deploys its
 programs, it will pin them under `/sys/fs/bpf` - making them visible,
 named, and accountable, the way production eBPF should be.
+
+## Hands-On Lab
+
+```bash
+# 1. Load the exec probe and stream events.
+cd code/ch15_security/kernel && cargo build --release --target bpfel-unknown-none
+sudo bpftool prog loadall <elf> /sys/fs/bpf/sec 2>&1 || echo "need CAP_BPF/CAP_PERFMON"
+# (or attach through the userspace loader of Chapter 3)
+
+# 2. The privilege story, made concrete.
+cat /proc/sys/kernel/unprivileged_bpf_disabled   # 2 = locked down
+capsh --print | grep cap_bpf                     # what the loader holds
+
+# 3. The audit story: eBPF is inspectable by design.
+sudo bpftool prog list | head
+ls /sys/fs/bpf/                 # pinned programs ship their identity
+```
+The security model is two halves: the verifier proves what a program
+CANNOT do (Ch.2), and capabilities decide WHO loads it (Ch.15.1). Both
+halves are checkable on a live host with the commands above.
+
 
 ## Summary
 

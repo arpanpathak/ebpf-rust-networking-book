@@ -165,6 +165,25 @@ Cilium in miniature. The distance from "I wrote a packet filter" to "I
 understand a service mesh" is exactly the distance from Chapter 5 to this
 chapter - the primitives did not change; only the scale of the intent did.
 
+## Hands-On Lab
+
+```bash
+# 1. Apply the L4 policy from Section 12.5, then generate a matching flow.
+kubectl apply -f api-ingress.yaml
+kubectl run client --image=nicolaka/netshoot -- sleep 3600
+kubectl exec client -- curl -s https://api:443/healthz
+
+# 2. Watch the policy become data and the flow become a log.
+cilium endpoint list               # policy enforcement state per pod
+hubble observe --from-pod client   # the flow, verdict and allowed-by
+kubectl exec client -- curl -s http://api:80/    # non-allowlisted: blocked
+hubble observe --deny                             # the denial appears
+```
+The proof that policy is compiled, not interpreted: the per-packet cost
+does not change when you add the 10th or the 100th policy rule - it is a
+map lookup either way (Chapter 12.1).
+
+
 ## Summary
 
 - **Network policy is compiled into map entries**: identity pairs, not pod

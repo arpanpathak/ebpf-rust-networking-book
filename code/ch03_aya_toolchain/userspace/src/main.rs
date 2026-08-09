@@ -1,44 +1,30 @@
-// The userspace side: load the ELF, attach the program, read the map.
-// This compiles and runs on Linux with the kernel module loaded.
-use aya::{
-    maps::HashMap,
-    programs::TracePoint,
-    Ebpf,
-};
+// Userspace side: load the ELF, attach the tracepoint, read the map.
+// Every step is a Result - no silent error handling (rule 4).
+use aya::{maps::HashMap, programs::TracePoint, Ebpf};
+use common::ExecEvent;
 use std::error::Error;
 
-// The same #[repr(C)] layout as the kernel side; from the 'common' crate.
-use common::SleepEvent;
+const KERNEL_ELF: &[u8] =
+    include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel");
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // 1. Load the ELF we compiled in the kernel crate. include_bytes!
-    //    embeds it at compile time; Ebpf::load parses the ELF, creates
-    //    the maps, and runs BPF_PROG_LOAD for every program - the moment
-    //    the verifier speaks (Chapter 2). A failure here is a verifier
-    //    rejection, and the error carries the log.
-    let mut ebpf = Ebpf::load(include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel"))
-        .map_err(|e| format!("load failed (verifier?): {e}"))?;
-
-    // 2. Attach the tracepoint program. TracePoint::attach names the
-    //    kernel tracepoint; the program is found by its function name.
+    // Load + attach. Ebpf::load runs the verifier (Ch.2) - a rejection
+    // here is a load-time bug, not a runtime surprise.
+    let mut ebpf = Ebpf::load(KERNEL_ELF)?;
     let program: &mut TracePoint = ebpf.program_mut("sched_process_exec")?.try_into()?;
     program.load()?;
     program.attach("sched", "sched_process_exec")?;
     println!("attached sched/sched_process_exec; Ctrl-C to exit");
 
-    // 3. Read the map the kernel side writes. The name must match the
-    //    kernel side's #[map] name exactly.
-    let mut sleeps: HashMap<_, u32, SleepEvent> = ebpf.map_mut("SLEEPS")?.try_into()?;
+    let mut execs: HashMap<_, u32, ExecEvent> = ebpf.map_mut("EXECS")?.try_into()?;
 
-    // 4. Poll the map until interrupted: print every sleep recorded.
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let keys: Vec<u32> = sleeps.keys().collect::<Result<_, _>>()?;
-        for key in keys {
-            if let Some(ev) = sleeps.get(&key, 0)? {
-                let comm = String::from_utf8_lossy(&ev.comm);
-                println!("pid {} ({}) recorded a sleep", ev.pid, comm.trim_end_matches('\0'));
-            }
+        std::thread::sleep(POLL_INTERVAL);
+        for key in execs.keys().collect::<Result<Vec<_>, _>>()? {
+            let Some(ev) = execs.get(&key, 0)? else { continue };
+            let comm = String::from_utf8_lossy(&ev.comm);
+            println!("pid {} ({}) executed", ev.pid, comm.trim_end_matches('\0'));
         }
     }
 }

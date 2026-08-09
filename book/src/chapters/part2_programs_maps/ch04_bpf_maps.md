@@ -60,10 +60,12 @@ while a hash lookup returns a pointer that may be NULL and must be checked.
 
 In Aya the kernel-side APIs mirror this:
 
+**Source:** [code/ch04_bpf_maps/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch04_bpf_maps/kernel/src/main.rs)
+
 ```rust
 // code/ch04_bpf_maps/kernel/src/main.rs
-// Map choice in practice: an ARRAY for fixed config, a PERCPU_ARRAY for a
-// hot counter, and a RINGBUF for events - the three default answers.
+// Map choice in practice: ARRAY for fixed config, PERCPU_ARRAY for a hot
+// counter, RINGBUF for events - the three default answers (Ch.4.2).
 #![no_std]
 #![no_main]
 
@@ -73,60 +75,63 @@ use aya_bpf::{
     programs::XdpContext,
 };
 
-// A fixed configuration table: one slot per interface. Array lookup
-// cannot fail, so the verifier lets us use the pointer directly.
+const MAX_IFACES: u32 = 8;
+const XDP_DROP: u32 = 1;
+const XDP_PASS: u32 = 2;
+
+// Fixed configuration, one slot per interface. Array lookup cannot fail,
+// so the verifier lets us use the pointer directly.
 #[repr(C)]
 pub struct IfaceConfig {
-    pub drop: bool,      // drop packets on this interface?
+    pub drop: bool,        // drop packets on this interface?
     pub redirect_idx: u32, // XDP_TX via this queue (0 = none)
 }
 #[map]
-static CFG: Array<IfaceConfig> = Array::with_max_entries(8, 0);
+static CFG: Array<IfaceConfig> = Array::with_max_entries(MAX_IFACES as u32, 0);
 
-// A hot counter: per-CPU slots mean the kernel side never contends, and
-// userspace sums the CPUs on read. Counts packets per interface.
+// Hot counter: per-CPU slots mean the kernel side never contends; the
+// userspace side sums the CPUs on read.
 #[map]
-static PACKETS: PerCpuArray<u64> = PerCpuArray::with_max_entries(8, 0);
+static PACKETS: PerCpuArray<u64> = PerCpuArray::with_max_entries(MAX_IFACES as u32, 0);
 
-// The event stream: lock-free, batched, the modern replacement for
-// perf buffers. Kernel writes events, userspace polls the read side.
+// Event stream: lock-free ring, kernel writes, userspace drains.
 #[map]
 static EVENTS: RingBuf = RingBuf::with_max_entries(4096, 0);
-
-#[xdp]
-pub fn count_packets(ctx: XdpContext) -> u32 {
-    // The interface index comes from the context, not the packet.
-    let ifindex = ctx.if_index() as u32 % 8;
-
-    // PERCPU_ARRAY: bump this CPU's slot for this interface. The
-    // &mut at the end hands the pointer back; Aya tracks the
-    // reference so the verifier sees a balanced program.
-    if let Some(slot) = PACKETS.get_ptr_mut(ifindex) {
-        unsafe { *slot += 1 };
-    }
-
-    // ARRAY: read config without a possible NULL check.
-    if let Some(cfg) = CFG.get_ptr(ifindex) {
-        if unsafe { (*cfg).drop } {
-            return 1; // XDP_DROP
-        }
-    }
-
-    // RINGBUF: reserve, fill, commit - one event per packet.
-    if let Ok(entry) = EVENTS.reserve::<PacketEvent>(0) {
-        unsafe {
-            entry.write(PacketEvent { ifindex, ts: 0 });
-        }
-        entry.submit(0);
-    }
-
-    2 // XDP_PASS: let the stack have the packet
-}
 
 #[repr(C)]
 pub struct PacketEvent {
     pub ifindex: u32,
-    pub ts: u64, // filled by the caller in the real capstone
+    pub ts: u64, // bpf_ktime_get_ns; filled by the real capstone
+}
+
+#[xdp]
+pub fn count_packets(ctx: XdpContext) -> u32 {
+    let ifindex = ctx.if_index() % MAX_IFACES;
+
+    // PERCPU_ARRAY: bump this CPU's slot - no cache-line contention.
+    if let Some(slot) = PACKETS.get_ptr_mut(ifindex) {
+        unsafe { *slot += 1 };
+    }
+
+    // ARRAY: config read without a possible NULL check.
+    let cfg = unsafe { CFG.get_ptr(ifindex) };
+    if cfg.is_some_and(|c| unsafe { (*c).drop }) {
+        return XDP_DROP;
+    }
+
+    // RINGBUF: reserve - write - submit, or drop the event if full.
+    let Ok(entry) = EVENTS.reserve::<PacketEvent>(0) else {
+        return XDP_PASS; // ring full: the packet still passes
+    };
+    unsafe { entry.write(PacketEvent { ifindex, ts: 0 }) };
+    entry.submit(0);
+
+    XDP_PASS
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    unsafe { core::hint::unreachable_unchecked() }
 }
 ```
 
@@ -144,39 +149,55 @@ The userspace side of the contract is where Aya's ergonomics show. Map
 handles come from the loaded `Ebpf` object by name; reads and writes are
 typed:
 
+**Source:** [code/ch04_bpf_maps/userspace/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch04_bpf_maps/userspace/src/main.rs)
+
 ```rust
 // code/ch04_bpf_maps/userspace/src/main.rs
-// The userspace side: configure, then read counters and events.
-use aya::{maps::{Array, PerCpuArray, RingBuf, RingBufItem}, programs::Xdp, Ebpf};
+// Userspace side: configure the table, then read counters and events.
+use aya::{
+    maps::{Array, PerCpuArray, RingBuf},
+    programs::Xdp,
+    Ebpf,
+};
 use std::error::Error;
 
+const KERNEL_ELF: &[u8] =
+    include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel");
+const IFACE: &str = "eth0";
+const SLOT: u32 = 0;
+
 #[repr(C)]
-pub struct IfaceConfig { pub drop: bool, pub redirect_idx: u32 }
+pub struct IfaceConfig {
+    pub drop: bool,
+    pub redirect_idx: u32,
+}
+#[repr(C)]
+pub struct PacketEvent {
+    pub ifindex: u32,
+    pub ts: u64,
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut ebpf = Ebpf::load(include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel"))?;
+    let mut ebpf = Ebpf::load(KERNEL_ELF)?;
     let program: &mut Xdp = ebpf.program_mut("count_packets")?.try_into()?;
     program.load()?;
-    program.attach("eth0", aya::programs::XdpFlags::default())?;
+    program.attach(IFACE, aya::programs::XdpFlags::default())?;
 
-    // Write the config table: slot 0 says "do not drop, no redirect".
+    // Config: slot 0 = do not drop, no redirect.
     let mut cfg: Array<_, IfaceConfig> = ebpf.map_mut("CFG")?.try_into()?;
-    cfg.set(0, IfaceConfig { drop: false, redirect_idx: 0 }, 0)?;
+    cfg.set(SLOT, IfaceConfig { drop: false, redirect_idx: 0 }, 0)?;
 
-    // Read the per-CPU counter: get() returns the value for ONE cpu, so
-    // sum over all cpus to get the true total.
+    // Per-CPU counters read per-CPU: sum across CPUs for the true total.
     let mut packets: PerCpuArray<_, u64> = ebpf.map_mut("PACKETS")?.try_into()?;
     let total: u64 = (0..num_cpus::get())
-        .map(|cpu| packets.get(&0, 0).ok().flatten().unwrap_or(0))
-        .sum::<u64>();
+        .map(|cpu| packets.get(&SLOT, 0).ok().flatten().unwrap_or_default())
+        .sum();
     println!("packets so far (sum over cpus): {total}");
 
-    // Drain the event ring: poll for items, read, advance. Aya's RingBuf
-    // implements Iterator over RingBufItem; each item maps to the kernel
-    // side's PacketEvent.
+    // Drain the event ring in batches (Ch.13 rule 4: batch the reads).
     let mut events: RingBuf = ebpf.map_mut("EVENTS")?.try_into()?;
     for item in events.iterator().take(10) {
-        let ev: PacketEvent = item.read().ok_or("event read failed")?;
+        let ev: PacketEvent = item.read()?;
         println!("event: ifindex={} ts={}", ev.ifindex, ev.ts);
     }
     Ok(())
@@ -218,6 +239,24 @@ like any other and the NULL check is mandatory. Cilium uses exactly this
 shape for per-endpoint and per-policy tables (Chapter 11). Use it when the
 number of *tables* is dynamic; prefer a single table with a composite key
 when the table count is fixed - one lookup beats two.
+
+## Hands-On Lab
+
+```bash
+# 1. Build and attach the XDP program that uses all three maps.
+cd code/ch04_bpf_maps/kernel && cargo build --release --target bpfel-unknown-none
+cd ../userspace && cargo run --release -- eth0
+
+# 2. Generate traffic, then inspect the maps' live state.
+curl -s http://10.0.0.1/ >/dev/null &   # any traffic source
+sudo bpftool map dump name PACKETS      # per-CPU slots: sum them yourself
+sudo bpftool map show name PACKETS      # lookup/update counters per second
+sudo bpftool map dump name EVENTS       # the ring events
+```
+The lesson to internalise: `PACKETS` is a per-CPU map, so `bpftool map
+dump` shows one value per CPU and the *total* is your job to sum - forget
+that and your counters silently undercount (Chapter 4.4, Chapter 13).
+
 
 ## Summary
 

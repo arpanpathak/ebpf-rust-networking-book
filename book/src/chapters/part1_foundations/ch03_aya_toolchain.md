@@ -66,10 +66,12 @@ Compiling Rust to eBPF needs three pieces that are not default:
 3. A **panic strategy**: the kernel side cannot panic; `panic = "abort"`
    in `[profile.release]` and `no_std` in the crate root.
 
+**Source:** [code/ch03_aya_toolchain/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch03_aya_toolchain/kernel/src/main.rs)
+
 ```rust
 // code/ch03_aya_toolchain/kernel/src/main.rs
-// The kernel side of the canonical Aya example: a tracepoint program that
-// counts 'sleep' calls, plus the hash map that userspace reads.
+// Kernel side: a tracepoint program that records every execve into a
+// HASH map, with the event struct shared from the `common` crate.
 #![no_std]
 #![no_main]
 
@@ -78,55 +80,35 @@ use aya_bpf::{
     maps::HashMap,
     programs::TracePointContext,
 };
-use aya_log_ebpf::info;
+use common::ExecEvent;
 
-// The shared contract: what the map stores. Defined in the 'common' crate
-// so userspace sees exactly the same layout (#[repr(C)] keeps the
-// compiler from reordering fields).
-#[repr(C)]
-pub struct SleepEvent {
-    pub pid: u32,
-    pub comm: [u8; 16],
-}
+// The tracepoint argument block layout for sched/sched_process_exec is
+// defined by the kernel (include/trace/events/sched.h): pid at byte 0,
+// comm at byte 16.
+const PID_OFF: usize = 0;
+const COMM_OFF: usize = 16;
 
-// A HASH map keyed by the traced process's pid. Kernel and userspace both
-// refer to it by this name, which is also the ELF section name.
 #[map]
-static SLEEPS: HashMap<u32, SleepEvent> = HashMap::with_max_entries(1024, 0);
+static EXECS: HashMap<u32, ExecEvent> = HashMap::with_max_entries(1024, 0);
 
-// The tracepoint macro names the kernel tracepoint this program attaches
-// to: sched/sched_process_exec fires when a process execs. The context
-// carries the tracepoint's raw argument block.
 #[tracepoint]
 pub fn sched_process_exec(ctx: TracePointContext) -> i32 {
-    match try_sched_process_exec(ctx) {
-        Ok(ret) => ret,
-        Err(ret) => ret,
-    }
+    let Ok(ev) = try_sched_process_exec(&ctx) else {
+        return 0; // truncated tracepoint block: nothing to record
+    };
+    let mut ev = ev;
+    let _ = EXECS.insert(&ev.pid, &mut ev, 0); // flags = 0: plain insert
+    0
 }
 
-fn try_sched_process_exec(ctx: TracePointContext) -> Result<i32, i32> {
-    // Tracepoint arguments arrive as a packed byte block; aya-bpf gives
-    // us checked helpers to read fields. The layout of the block for
-    // sched/sched_process_exec is defined by the kernel's tracepoint
-    // header (include/trace/events/sched.h).
-    let pid: u32 = unsafe { ctx.read_at(8)? };   // 'pid' field of the tracepoint
-    let comm: [u8; 16] = unsafe { ctx.read_at(16)? }; // 'comm' field
-
-    // Log through the BPF ring buffer; aya-log decodes it in userspace.
-    info!(&ctx, "exec pid {}", pid);
-
-    // Record the event in the map; userspace reads it at its leisure.
-    let mut ev = SleepEvent { pid, comm };
-    let _ = SLEEPS.insert(&pid, &mut ev, 0); // flags = 0: plain insert
-
-    Ok(0)
+fn try_sched_process_exec(ctx: &TracePointContext) -> Result<ExecEvent, i32> {
+    let pid: u32 = unsafe { ctx.read_at(PID_OFF)? };
+    let comm: [u8; 16] = unsafe { ctx.read_at(COMM_OFF)? };
+    Ok(ExecEvent { pid, comm })
 }
 
-// No panic handler in the kernel: with panic = "abort" any panic aborts
-// the program and the verifier/loader reports it. We never reach it.
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
+fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe { core::hint::unreachable_unchecked() }
 }
 ```
@@ -142,49 +124,37 @@ tracepoint ABI, not of our code.
 
 The userspace side is where the lifecycle of Chapter 2 becomes code:
 
+**Source:** [code/ch03_aya_toolchain/userspace/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch03_aya_toolchain/userspace/src/main.rs)
+
 ```rust
 // code/ch03_aya_toolchain/userspace/src/main.rs
-// The userspace side: load the ELF, attach the program, read the map.
-// This compiles and runs on Linux with the kernel module loaded.
-use aya::{
-    maps::HashMap,
-    programs::TracePoint,
-    Ebpf,
-};
+// Userspace side: load the ELF, attach the tracepoint, read the map.
+// Every step is a Result - no silent error handling (rule 4).
+use aya::{maps::HashMap, programs::TracePoint, Ebpf};
+use common::ExecEvent;
 use std::error::Error;
 
-// The same #[repr(C)] layout as the kernel side; from the 'common' crate.
-use common::SleepEvent;
+const KERNEL_ELF: &[u8] =
+    include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel");
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // 1. Load the ELF we compiled in the kernel crate. include_bytes!
-    //    embeds it at compile time; Ebpf::load parses the ELF, creates
-    //    the maps, and runs BPF_PROG_LOAD for every program - the moment
-    //    the verifier speaks (Chapter 2). A failure here is a verifier
-    //    rejection, and the error carries the log.
-    let mut ebpf = Ebpf::load(include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel"))
-        .map_err(|e| format!("load failed (verifier?): {e}"))?;
-
-    // 2. Attach the tracepoint program. TracePoint::attach names the
-    //    kernel tracepoint; the program is found by its function name.
+    // Load + attach. Ebpf::load runs the verifier (Ch.2) - a rejection
+    // here is a load-time bug, not a runtime surprise.
+    let mut ebpf = Ebpf::load(KERNEL_ELF)?;
     let program: &mut TracePoint = ebpf.program_mut("sched_process_exec")?.try_into()?;
     program.load()?;
     program.attach("sched", "sched_process_exec")?;
     println!("attached sched/sched_process_exec; Ctrl-C to exit");
 
-    // 3. Read the map the kernel side writes. The name must match the
-    //    kernel side's #[map] name exactly.
-    let mut sleeps: HashMap<_, u32, SleepEvent> = ebpf.map_mut("SLEEPS")?.try_into()?;
+    let mut execs: HashMap<_, u32, ExecEvent> = ebpf.map_mut("EXECS")?.try_into()?;
 
-    // 4. Poll the map until interrupted: print every sleep recorded.
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let keys: Vec<u32> = sleeps.keys().collect::<Result<_, _>>()?;
-        for key in keys {
-            if let Some(ev) = sleeps.get(&key, 0)? {
-                let comm = String::from_utf8_lossy(&ev.comm);
-                println!("pid {} ({}) recorded a sleep", ev.pid, comm.trim_end_matches('\0'));
-            }
+        std::thread::sleep(POLL_INTERVAL);
+        for key in execs.keys().collect::<Result<Vec<_>, _>>()? {
+            let Some(ev) = execs.get(&key, 0)? else { continue };
+            let comm = String::from_utf8_lossy(&ev.comm);
+            println!("pid {} ({}) executed", ev.pid, comm.trim_end_matches('\0'));
         }
     }
 }
@@ -258,6 +228,27 @@ and fed by a Rust control plane, in the same repository. When it fails, the
 failure will be one of the three this book teaches you to fix: a verifier
 rejection (Chapter 14), an attach error (hook name, privileges, or kernel
 config), or a contract mismatch between the two sides (Section 3.5).
+
+## Hands-On Lab
+
+```bash
+# 1. The toolchain (Linux):
+rustup target add bpfel-unknown-none
+cargo install bpf-linker
+
+# 2. Build the kernel side, then the userspace side.
+cd code/ch03_aya_toolchain/kernel
+cargo build --release --target bpfel-unknown-none
+cd ../userspace && cargo build --release
+
+# 3. Run (root / CAP_BPF + CAP_PERFMON) and watch it load.
+sudo ./target/release/userspace &
+sudo bpftool prog list | grep sched_process_exec   # the tracepoint program
+```
+Then run `ls` a few times in another shell - every execve is recorded in
+the EXECS map, and the userspace loop prints the pid. That is the whole
+Chapter 3 lifecycle (load, attach, run, read maps) working end to end.
+
 
 ## Summary
 

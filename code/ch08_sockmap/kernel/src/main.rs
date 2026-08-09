@@ -10,24 +10,23 @@ use aya_bpf::{
 };
 use aya_bpf::bindings::bpf_msg_action::*;
 
-// The sockhash: key = connection id (chosen by the control plane), value
-// = the peer socket. Both sockets in a proxied connection live here.
+const MAX_CONNS: u32 = 65536;
+const CB_CONN_ID: usize = 0; // control plane stamps this at setup (Ch.8.3)
+
+// Key = connection id, value = the peer socket for that direction.
 #[map]
-static CONNS: SockHash<u32> = SockHash::with_max_entries(65536, 0);
+static CONNS: SockHash<u32> = SockHash::with_max_entries(MAX_CONNS, 0);
 
 #[sk_msg]
 pub fn msg_redirect(ctx: SkMsgContext) -> i32 {
-    // The control plane stamps the connection id into the skb's control
-    // block (cb) when the connection is established; we read it back.
-    let conn_id = unsafe { ctx.cb(0) as u32 };
+    let conn_id = unsafe { ctx.cb(CB_CONN_ID) as u32 };
 
-    // Look up the peer socket and redirect the whole message to it.
-    // The flags argument is 0; BPF_F_INGRESS would push the data into
-    // the peer's receive path rather than its send path.
+    // One map-mediated handoff, in the kernel. A lookup miss must never
+    // eat data: any error verdict degrades to PASS (fail-open).
     let rc = unsafe {
         aya_bpf::helpers::bpf_msg_redirect_hash(
-            &ctx as *const SkMsgContext as *const _,
-            &CONNS as *const _ as *const _,
+            &mut ctx as *mut SkMsgContext as *mut _,
+            &mut CONNS as *mut SockHash<u32> as *mut _,
             &conn_id as *const u32 as *const _,
             0,
         )
@@ -35,7 +34,7 @@ pub fn msg_redirect(ctx: SkMsgContext) -> i32 {
     if rc == SK_MSG_PASS || rc == SK_MSG_REDIRECT {
         rc as i32
     } else {
-        SK_MSG_PASS // fail-open: never eat data on a lookup miss
+        SK_MSG_PASS
     }
 }
 

@@ -1,28 +1,31 @@
-// Host-run tests against the exact slice function the kernel program
-// uses. No kernel, no BPF - the verifier's bounds discipline, checked
-// by the Rust test harness first (Chapter 14.4).
+// Host-run tests against the EXACT module the kernel program uses.
+// No kernel, no BPF - the verifier's bounds discipline, checked by the
+// Rust test harness first (Ch.14.4).
 #[path = "../src/parse.rs"]
 mod parse;
 
+fn tcp_frame(dport: u16) -> Vec<u8> {
+    let mut f = vec![0u8; parse::ETH_IP + 8];
+    f[12..14].copy_from_slice(&0x0800u16.to_be_bytes()); // IPv4
+    f[14 + 9] = 6;                                      // TCP
+    f[parse::ETH_IP + 2..parse::ETH_IP + 4].copy_from_slice(&dport.to_be_bytes());
+    f
+}
+
 #[test]
 fn rejects_truncated_frames() {
-    let short = vec![0u8; 14 + 10]; // eth + 10 bytes of IP header
-    assert_eq!(parse::dst_port(&short), None);
+    let short = tcp_frame(8080);
+    assert_eq!(parse::dst_port(&short[..parse::ETH_IP + 1]), None);
 }
 
 #[test]
 fn rejects_non_tcp() {
-    let mut frame = vec![0u8; 14 + 20 + 8];
-    frame[12..14].copy_from_slice(&[0x08, 0x00]); // IPv4
-    frame[14 + 9] = 17;                           // UDP, not TCP
-    assert_eq!(parse::dst_port(&frame), None);
+    let mut f = tcp_frame(8080);
+    f[14 + 9] = 17; // UDP
+    assert_eq!(parse::dst_port(&f), None);
 }
 
 #[test]
 fn finds_tcp_port() {
-    let mut frame = vec![0u8; 14 + 20 + 8];
-    frame[12..14].copy_from_slice(&[0x08, 0x00]);
-    frame[14 + 9] = 6;                            // TCP
-    frame[14 + 20 + 2..14 + 20 + 4].copy_from_slice(&[0x1f, 0x90]); // 8080 BE
-    assert_eq!(parse::dst_port(&frame), Some(8080));
+    assert_eq!(parse::dst_port(&tcp_frame(8080)), Some(8080));
 }

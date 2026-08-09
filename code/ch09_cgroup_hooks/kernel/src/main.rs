@@ -1,68 +1,71 @@
-// Pod-level egress filtering, cgroup style: allow only connections to a
-// policy table; count and report everything else. The kernel side of a
-// per-pod network policy engine.
+// Pod-level egress filtering, cgroup style: policy map, per-CPU counter,
+// ring events for denials. Fail-open: a missing entry allows (Ch.9.3).
 #![no_std]
 #![no_main]
 
+mod parse;
+
 use aya_bpf::{
-    macros::{map, cgroup_skb},
+    macros::{cgroup_skb, map},
     maps::{HashMap, PerCpuArray, RingBuf},
     programs::CgroupSkbContext,
 };
 
-// The policy: key = (dst ip) and the value says allow (1) or deny (0).
-#[map]
-static POLICY: HashMap<u32, u8> = HashMap::with_max_entries(1024, 0);
+const MAX_POLICY: u32 = 1024;
+const XDP_VERDICT_ALLOW: i32 = 1;
 
-// Counters: per-interface index, per-CPU, so the hot path never contends.
+// The policy: key = dst ip, value = allow (1) / deny (0).
+#[map]
+static POLICY: HashMap<u32, u8> = HashMap::with_max_entries(MAX_POLICY, 0);
+
+// Hot counter: per-CPU slots, no contention.
 #[map]
 static PKTS: PerCpuArray<u64> = PerCpuArray::with_max_entries(8, 0);
 
-// One event per denied packet, shipped to the control plane.
 #[repr(C)]
-pub struct DenyEvent { pub dst_ip: u32, pub proto: u8, pub ts: u64 }
+pub struct DenyEvent {
+    pub dst_ip: u32,
+    pub ts: u64,
+}
 #[map]
 static DENIES: RingBuf = RingBuf::with_max_entries(2048, 0);
 
-// BPF_F_INGRESS-like direction comes from the attach type, not the
-// program; this program handles egress (a send on a group socket).
 #[cgroup_skb]
 pub fn egress_filter(ctx: CgroupSkbContext) -> i32 {
-    // Bounds check first, as always: eth header + IPv4 header.
-    let data = match ctx.data() { Some(d) => d, None => return 1 };
-    let end = ctx.data_end();
-    const ETH_IP: usize = 14 + 20;
-    if data + ETH_IP > end {
-        return 1; // truncated: allow, the stack will handle it
-    }
+    let Some(start) = ctx.data() else {
+        return XDP_VERDICT_ALLOW; // no frame: allow, the stack decides
+    };
+    let frame = unsafe { parse::frame(start, ctx.data_end()) };
 
-    // Protocol byte and dst ip from the IPv4 header.
-    let proto = unsafe { *((data as *const u8).add(14 + 9)) };
-    let dst_ip = u32::from_be(unsafe { *((data as *const u8).add(14 + 16) as *const u32) });
-
-    // Count everything, then apply policy.
     if let Some(slot) = PKTS.get_ptr_mut(0) {
         unsafe { *slot += 1 };
     }
 
+    // Fail-open: allow anything not explicitly denied.
+    let Some(dst_ip) = parse::dst_ip(frame) else {
+        return XDP_VERDICT_ALLOW;
+    };
     match POLICY.get(&dst_ip) {
-        Some(1) => 1,                 // allowlisted destination
+        Some(parse::ALLOW) => XDP_VERDICT_ALLOW,
         Some(_) => {
-            // Denied: emit an event and drop.
-            if let Ok(entry) = DENIES.reserve::<DenyEvent>(0) {
-                unsafe {
-                    entry.write(DenyEvent {
-                        dst_ip,
-                        proto,
-                        ts: aya_bpf::helpers::bpf_ktime_get_ns(),
-                    });
-                }
-                entry.submit(0);
-            }
+            emit_deny(dst_ip);
             0 // drop
         }
-        None => 1,                    // fail-open: not in policy, allow
+        None => XDP_VERDICT_ALLOW,
     }
+}
+
+fn emit_deny(dst_ip: u32) {
+    let Ok(entry) = DENIES.reserve::<DenyEvent>(0) else {
+        return; // ring full: the drop already happened, skip the event
+    };
+    unsafe {
+        entry.write(DenyEvent {
+            dst_ip,
+            ts: aya_bpf::helpers::bpf_ktime_get_ns(),
+        });
+    }
+    entry.submit(0);
 }
 
 #[panic_handler]

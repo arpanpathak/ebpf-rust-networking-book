@@ -191,12 +191,15 @@ Everything after step 3 is *per packet* or *per event*; everything before is
 hot path, no loading on the hot path - is the discipline Chapter 13 turns
 into a performance methodology.
 
+**Source:** [code/ch02_ebpf_vm/verifier_notes.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch02_ebpf_vm/verifier_notes.rs)
+
 ```rust
 // code/ch02_ebpf_vm/verifier_notes.rs
-// The verifier's mental model, in Rust shapes: a register is a value plus
-// a type plus a known range. The kernel's verifier does this symbolically;
-// we model the *kinds* of checks it performs so the rejections in later
-// chapters read as familiar. Run with: cargo run
+// Chapter 2 demo - the verifier's mental model, in Rust shapes.
+// Portable: compiles and runs anywhere.
+// Build: rustc verifier_notes.rs && ./verifier_notes
+#![allow(dead_code)] // the demo only constructs Packet; keep the model complete
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RegType {
     Scalar,              // a plain number, no memory behind it
@@ -206,58 +209,43 @@ enum RegType {
     Context,             // the hook-provided context pointer
 }
 
-#[derive(Clone, Copy, Debug)]
 struct Reg {
     ty: RegType,
     val: i64,   // known value (or the range bound the verifier tracks)
 }
 
-// The checks the verifier applies to memory access: the requested offset
-// must be within the readable region of the pointer's type.
+/// The check the verifier applies to a memory access: the requested extent
+/// must fit inside the pointer's known-readable region.
 fn check_read(reg: Reg, offset: u64, size: u64) -> Result<(), String> {
     match reg.ty {
         // A scalar has no memory: using it as a pointer is a type error.
-        RegType::Scalar => Err(format!(
-            "R used as a pointer: scalar register cannot be dereferenced"
-        )),
+        RegType::Scalar => Err("scalar register cannot be dereferenced".into()),
         // Packet pointers carry a 'readable bytes' count (r=... in logs).
         RegType::Packet(readable) => {
-            let end = offset.checked_add(size).ok_or("overflow")?;
+            let end = offset.checked_add(size).ok_or("offset overflow")?;
             if end <= readable {
                 Ok(())
             } else {
-                Err(format!(
-                    "invalid access to packet, off={offset} size={size}, \
-                     only {readable} bytes readable"
-                ))
+                Err(format!("invalid access to packet, off={offset} size={size}, only {readable} bytes readable"))
             }
         }
-        // Map values are bounds-checked against the map's value size; the
-        // verifier knows that size at load time.
-        RegType::MapValue => Ok(()),
-        RegType::Stack => Ok(()),
-        RegType::Context => Ok(()),
+        // Map/stack/context pointers are checked against their own sizes
+        // at load time; nothing to prove here for the demo.
+        RegType::MapValue | RegType::Stack | RegType::Context => Ok(()),
     }
 }
 
 fn main() {
-    // The exact scenario from the rejection log in Section 2.4: an XDP
-    // program reads byte 20 of a frame when only the 14-byte Ethernet
-    // header has been proved readable.
+    // The exact rejection from Section 2.4: byte 20 read when only the
+    // 14-byte Ethernet header is known readable.
     let eth_only = Reg { ty: RegType::Packet(14), val: 0 };
-    match check_read(eth_only, 20, 1) {
-        Ok(()) => println!("accepted (this would be a bug)"),
-        Err(e) => println!("verifier: {e}"),
-    }
+    let rejection = check_read(eth_only, 20, 1).unwrap_err();
+    println!("verifier: {rejection}");
 
-    // The fix is the check-first discipline of Section 2.4: prove
-    // data_end >= needed, then read. Here we model a check that proves
-    // 24 bytes readable before reading off=20, size=4.
-    let need = 20u64;
-    let readable = 24u64; // after an explicit bounds check: data_end - data >= 24
-    let checked = Reg { ty: RegType::Packet(readable), val: 0 };
-    match check_read(checked, need, 4) {
-        Ok(()) => println!("accepted after bounds check (r={readable}, off=20, size=4)"),
+    // The fix: prove data_end - data >= 24 BEFORE reading off=20 size=4.
+    let checked = Reg { ty: RegType::Packet(24), val: 0 };
+    match check_read(checked, 20, 4) {
+        Ok(()) => println!("accepted after bounds check (r=24, off=20, size=4)"),
         Err(e) => println!("verifier: {e}"),
     }
 }
@@ -268,6 +256,25 @@ the kernel. But the *shape* is the point: an eBPF program's correctness is
 decided by what the verifier can prove, and the verifier's vocabulary is
 types, readable ranges, and bounds. Every program in this book is written
 so that vocabulary is satisfied.
+
+## Hands-On Lab
+
+```bash
+# 1. Run the verifier-model demo: one rejection, one acceptance.
+rustc code/ch02_ebpf_vm/verifier_notes.rs && ./verifier_notes
+
+# 2. Meet the real verifier. Install bpftool, then try loading a
+#    deliberately-bad program and read the log like a compiler error
+#    (Chapter 14 decodes these lines).
+sudo bpftool prog loadall /dev/null /sys/fs/bpf/demo 2>&1 | head
+
+# 3. One-liner tracing: prove the hooks exist with bpftrace.
+sudo bpftrace -e 'tracepoint:syscalls:sys_enter_execve { @[comm] = count(); }'
+```
+The skill to practise: reading `invalid access to packet, off=N size=M,
+R2 has K bytes readable` and knowing the fix is a bounds check before the
+read - it is the single most common eBPF rejection you will ever see.
+
 
 ## Summary
 

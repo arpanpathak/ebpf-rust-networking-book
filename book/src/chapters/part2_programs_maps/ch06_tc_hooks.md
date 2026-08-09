@@ -57,59 +57,53 @@ that makes the answer correct only exists there.
 
 ## 6.3 The tc Program in Aya
 
+**Source:** [code/ch06_tc_hooks/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch06_tc_hooks/kernel/src/main.rs)
+
 ```rust
 // code/ch06_tc_hooks/kernel/src/main.rs
-// A tc ingress classifier: inspect the skb, enforce a per-connection
-// allowlist stored in a hash map, and redirect accepted traffic into a
-// sockmap (preview of Chapter 8).
+// A tc ingress classifier: one composite-key lookup against an allowlist.
 #![no_std]
 #![no_main]
 
+mod parse;
+
 use aya_bpf::{
-    macros::{map, classifier},
+    macros::{classifier, map},
     maps::HashMap,
     programs::SchedClassifierContext,
 };
 use aya_bpf::bindings::tc_actions::*;
 
-// The allowlist: key = (dst ip, dst port) as one u64; value = action.
-#[repr(C)]
-pub struct Rule { pub action: u32 } // 1 = allow, 0 = drop
+const MAX_RULES: u32 = 1024;
+const ACTION_ALLOW: u32 = 1;
 
+#[repr(C)]
+pub struct Rule {
+    pub action: u32, // 1 = allow, 0 = drop
+}
 #[map]
-static ALLOW: HashMap<u64, Rule> = HashMap::with_max_entries(1024, 0);
+static ALLOW: HashMap<u64, Rule> = HashMap::with_max_entries(MAX_RULES, 0);
 
 #[classifier]
 pub fn ingress_check(ctx: SchedClassifierContext) -> i32 {
-    // The skb context: unlike XDP we have protocol helpers, but we still
-    // walk headers for the tuple. The cb (control block) area is 32
-    // bytes of per-skb scratch we may use to pass data to the egress hook.
-    let data = match ctx.data() { Some(d) => d, None => return TC_ACT_OK };
-    let end = ctx.data_end();
-
-    // Minimum Ethernet + IPv4 header before we can read the protocol.
-    const ETH_IP: usize = 14 + 20;
-    if data + ETH_IP > end {
-        return TC_ACT_OK; // truncated; the stack will sort it out
-    }
-
-    // The IPv4 protocol byte at offset 14 + 9; only handle TCP (6) here.
-    let proto = unsafe { *((data as *const u8).add(14 + 9)) };
-    if proto != 6 {
+    // tc contexts hand the frame as an Option; a missing skb is not ours
+    // to judge - the stack sorts it out.
+    let Some(start) = ctx.data() else {
         return TC_ACT_OK;
-    }
+    };
+    let frame = unsafe { parse::frame(start, ctx.data_end()) };
 
-    // Build the tuple key from dst ip (offset 14+16) and dst port
-    // (offset 14+20+2 for TCP, no options). One composite key, as
-    // Chapter 4 recommends for a fixed-shape table.
-    let dst_ip = u32::from_be(unsafe { *((data as *const u8).add(14 + 16) as *const u32) });
-    let dst_port = u16::from_be(unsafe { *((data as *const u8).add(14 + 20 + 2) as *const u16) });
-    let key = ((dst_ip as u64) << 16) | dst_port as u64;
+    // Parse the composite key; None means non-TCP or truncated - pass.
+    let Some(key) = parse::allow_key(frame) else {
+        return TC_ACT_OK;
+    };
 
+    // Fail-open: a missing entry allows. An allowlist that was never
+    // populated must not black-hole the interface (Ch.6.3).
     match ALLOW.get(&key) {
-        Some(rule) if rule.action == 1 => TC_ACT_OK,
-        Some(_) => TC_ACT_SHOT,        // allowlist says drop
-        None => TC_ACT_OK,             // fail-open: not in the list, pass
+        Some(rule) if rule.action == ACTION_ALLOW => TC_ACT_OK,
+        Some(_) => TC_ACT_SHOT,
+        None => TC_ACT_OK,
     }
 }
 
@@ -134,33 +128,41 @@ tc attachment requires creating the `clsact` qdisc first; Aya wraps this
 but the sequence is worth seeing once, because it is the most common attach
 failure in the book:
 
+**Source:** [code/ch06_tc_hooks/userspace/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch06_tc_hooks/userspace/src/main.rs)
+
 ```rust
 // code/ch06_tc_hooks/userspace/src/main.rs
-// Userspace side: create the clsact qdisc, attach the classifier to
-// ingress, and fill the allowlist.
+// Userspace side: create clsact, attach to ingress, fill the allowlist.
 use aya::programs::{tc::SchedClassifierAttachMode, SchedClassifier};
 use aya::Ebpf;
 use std::error::Error;
 
+const KERNEL_ELF: &[u8] =
+    include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel");
+const DEFAULT_IFACE: &str = "eth0";
+const ALLOWED_IP: u32 = 0x0a00_0001; // 10.0.0.1
+const ALLOWED_PORT: u16 = 443;
+const ACTION_ALLOW: u32 = 1;
+
+#[repr(C)]
+pub struct Rule {
+    pub action: u32,
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let iface = std::env::args().nth(1).unwrap_or_else(|| "eth0".into());
+    let iface = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_IFACE.to_string());
 
-    // The clsact qdisc must exist before any eBPF classifier can attach.
-    // This is a tc(8) operation; Aya exposes it as a helper on the
-    // SchedClassifier program.
-    let mut ebpf = Ebpf::load(include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel"))?;
-
+    let mut ebpf = Ebpf::load(KERNEL_ELF)?;
     let program: &mut SchedClassifier = ebpf.program_mut("ingress_check")?.try_into()?;
     program.load()?;
-    // Create clsact, then attach to ingress (egress uses the same call
-    // with SchedClassifierAttachMode::Egress).
+    // clsact must exist before any classifier attaches (Ch.6.4); Aya
+    // creates it as part of the attach.
     program.attach(&iface, SchedClassifierAttachMode::Ingress)?;
     println!("tc ingress classifier attached to {iface}");
 
-    // Fill the allowlist: allow 10.0.0.1:443.
+    let key = (u64::from(ALLOWED_IP) << 16) | u64::from(ALLOWED_PORT);
     let mut allow: aya::maps::HashMap<_, u64, Rule> = ebpf.map_mut("ALLOW")?.try_into()?;
-    let key = ((10u32 << 16) | 1) as u64 << 16 | 443u64; // 10.0.0.1:443
-    allow.insert(key, Rule { action: 1 }, 0)?;
+    allow.insert(key, Rule { action: ALLOW }, 0)?;
     println!("allowlist: 10.0.0.1:443 allowed");
     Ok(())
 }
@@ -207,6 +209,25 @@ running a small, verified program inside the kernel's data path was proven
 safe enough to generalise into everything else in this book. When someone
 asks "why does the kernel trust eBPF?", the honest answer begins "because
 it has been running packet filters since 1992."
+
+## Hands-On Lab
+
+```bash
+# 1. Build and attach the tc ingress classifier (Aya creates clsact).
+cd code/ch06_tc_hooks/kernel && cargo build --release --target bpfel-unknown-none
+cd ../userspace && sudo cargo run --release -- veth0
+
+# 2. Confirm the hook is a sched_cls program on the veth.
+sudo bpftool prog list | grep sched_cls
+sudo tc filter show dev veth0 ingress    # the classic view of the same hook
+
+# 3. Remove the qdisc and watch the attach contract break.
+sudo tc qdisc del dev veth0 clsact       # next attach fails: mount point gone
+```
+The discipline: an skb with a populated allowlist gets one hash lookup;
+an empty allowlist still passes everything (fail-open). Both are visible
+in `bpftool map dump name ALLOW` - the map is the program's visible state.
+
 
 ## Summary
 

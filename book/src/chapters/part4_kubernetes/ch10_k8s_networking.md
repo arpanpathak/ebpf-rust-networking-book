@@ -191,6 +191,24 @@ hash lookup.
 Chapter 11 shows the production version of exactly this, from the project
 that made eBPF famous: Cilium.
 
+## Hands-On Lab
+
+```bash
+# 1. On any cluster with kube-proxy in iptables mode, see the walk.
+kubectl create deployment web --image=nginx
+kubectl expose deployment web --port=80 --target-port=80
+iptables -t nat -L KUBE-SERVICES -n     # one chain per service
+iptables -t nat -L KUBE-SVC-XXXXXX -n   # one chain per endpoint
+
+# 2. Measure the first-packet cost the chains create.
+kubectl run client --image=nicolaka/netshoot -- sleep 3600
+kubectl exec client -- sh -c 'time curl -s http://web >/dev/null'   # cold
+kubectl exec client -- sh -c 'time curl -s http://web >/dev/null'   # warm
+```
+The cold-vs-warm gap is the chain walk; Chapter 11 replaces it with a map
+lookup whose cost does not grow with the number of services.
+
+
 ## Summary
 
 - The Kubernetes networking model is **four promises**: unique pod IPs,

@@ -60,6 +60,8 @@ sent; its decision is a verdict: `SK_MSG_PASS` (let the send proceed
 normally) or `SK_MSG_REDIRECT` (send these bytes to another socket in the
 map, via `bpf_msg_redirect_map`).
 
+**Source:** [code/ch08_sockmap/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch08_sockmap/kernel/src/main.rs)
+
 ```rust
 // code/ch08_sockmap/kernel/src/main.rs
 // SK_MSG redirect: every send on a socket in the map is redirected to a
@@ -74,24 +76,23 @@ use aya_bpf::{
 };
 use aya_bpf::bindings::bpf_msg_action::*;
 
-// The sockhash: key = connection id (chosen by the control plane), value
-// = the peer socket. Both sockets in a proxied connection live here.
+const MAX_CONNS: u32 = 65536;
+const CB_CONN_ID: usize = 0; // control plane stamps this at setup (Ch.8.3)
+
+// Key = connection id, value = the peer socket for that direction.
 #[map]
-static CONNS: SockHash<u32> = SockHash::with_max_entries(65536, 0);
+static CONNS: SockHash<u32> = SockHash::with_max_entries(MAX_CONNS, 0);
 
 #[sk_msg]
 pub fn msg_redirect(ctx: SkMsgContext) -> i32 {
-    // The control plane stamps the connection id into the skb's control
-    // block (cb) when the connection is established; we read it back.
-    let conn_id = unsafe { ctx.cb(0) as u32 };
+    let conn_id = unsafe { ctx.cb(CB_CONN_ID) as u32 };
 
-    // Look up the peer socket and redirect the whole message to it.
-    // The flags argument is 0; BPF_F_INGRESS would push the data into
-    // the peer's receive path rather than its send path.
+    // One map-mediated handoff, in the kernel. A lookup miss must never
+    // eat data: any error verdict degrades to PASS (fail-open).
     let rc = unsafe {
         aya_bpf::helpers::bpf_msg_redirect_hash(
-            &ctx as *const SkMsgContext as *const _,
-            &CONNS as *const _ as *const _,
+            &mut ctx as *mut SkMsgContext as *mut _,
+            &mut CONNS as *mut SockHash<u32> as *mut _,
             &conn_id as *const u32 as *const _,
             0,
         )
@@ -99,7 +100,7 @@ pub fn msg_redirect(ctx: SkMsgContext) -> i32 {
     if rc == SK_MSG_PASS || rc == SK_MSG_REDIRECT {
         rc as i32
     } else {
-        SK_MSG_PASS // fail-open: never eat data on a lookup miss
+        SK_MSG_PASS
     }
 }
 
@@ -128,40 +129,43 @@ connection. In the classic pattern, a userspace program accepts the
 incoming connection and dials the backend - *then* inserts both sockets
 into the sockhash and hands the data path to the kernel:
 
+**Source:** [code/ch08_sockmap/userspace/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch08_sockmap/userspace/src/main.rs)
+
 ```rust
 // code/ch08_sockmap/userspace/src/main.rs
 // The control plane: accept a connection, dial the backend, insert both
-// sockets into the sockhash, and let the kernel take over the data path.
+// sockets into the sockhash, and let the kernel move the bytes (Ch.8.4).
 use aya::{maps::SockHash, programs::SockMap, Ebpf};
-use std::os::fd::AsRawFd;
+use std::error::Error;
 use std::net::TcpListener;
+use std::os::fd::AsRawFd;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut ebpf = Ebpf::load(include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel"))?;
+const KERNEL_ELF: &[u8] =
+    include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel");
+const FRONT_ADDR: &str = "127.0.0.1:8080";
+const BACK_ADDR: &str = "127.0.0.1:9090";
 
-    // Attach the SK_MSG program to the sockhash. The program runs on
-    // every send on a socket inserted into this map.
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut ebpf = Ebpf::load(KERNEL_ELF)?;
+
+    // Attach the SK_MSG program to the sockhash: it runs on every send
+    // on a socket inserted into this map.
     let prog: &mut SockMap = ebpf.program_mut("msg_redirect")?.try_into()?;
     prog.load()?;
     prog.attach(&aya::programs::SockMapAttachType::MsgVerdict)?;
 
     let mut conns: SockHash<_, u32> = ebpf.map_mut("CONNS")?.try_into()?;
+    let front = TcpListener::bind(FRONT_ADDR)?;
+    let back = TcpListener::bind(BACK_ADDR)?;
+    println!("sockmap control plane ready on {FRONT_ADDR}");
 
-    // Accept front connections; dial the backend; insert both sockets
-    // under one connection id. From here on, sends on either socket are
-    // redirected to the other by the kernel.
-    let listener = TcpListener::bind("127.0.0.1:8080")?;
-    let backend = TcpListener::bind("127.0.0.1:9090")?; // the real backend lives here
-    println!("sockmap control plane ready on :8080");
-
-    for (i, (front, _)) in listener.incoming().enumerate() {
+    for (i, (front_sock, _)) in front.incoming().enumerate() {
+        let (back_sock, _) = back.accept()?;
         let conn_id = i as u32;
-        let (back, _) = backend.accept()?;
 
-        // Insert both sockets under the same key. The map stores the
-        // socket objects; redirects between them stay in the kernel.
-        conns.insert(conn_id, front.as_raw_fd(), 0)?;
-        conns.insert(conn_id ^ 1, back.as_raw_fd(), 0)?; // distinct key per direction
+        // Both sockets under the same key; redirects stay in the kernel.
+        conns.insert(conn_id, front_sock.as_raw_fd(), 0)?;
+        conns.insert(conn_id ^ 1, back_sock.as_raw_fd(), 0)?;
         println!("connection {conn_id}: kernel now moves the bytes");
     }
     Ok(())
@@ -214,6 +218,26 @@ roughly a 2-10x reduction in per-message latency for small messages, and a
 corresponding reduction in the CPU cost per connection. That is why Cilium
 uses sockmap for service routing and the mesh data path, and why the
 capstone builds its mesh on exactly this mechanism.
+
+## Hands-On Lab
+
+```bash
+# 1. Build the kernel side and run the control plane.
+cd code/ch08_sockmap/kernel && cargo build --release --target bpfel-unknown-none
+cd ../userspace && sudo cargo run --release
+
+# 2. Connect a client; the kernel moves the bytes from now on.
+nc 127.0.0.1 8080 &
+
+# 3. Prove no userspace proxy is in the path: the control plane process
+#    shows zero read()/write() syscalls per message.
+sudo strace -c -p <pid-of-userspace>     # after the handshake: quiet
+sudo bpftool map dump name CONNS         # both sockets under one key
+```
+The comparison experiment: run the same load through a userspace proxy
+(a plain `nc | nc` pipe) and watch `strace` count a read+write per byte
+for both directions. That syscall+copy cost is what sockmap removes.
+
 
 ## Summary
 

@@ -67,10 +67,12 @@ logging), and `skb:kfree_skb` (every dropped packet, with the drop reason).
 
 ## 7.3 A Tracing Program: Watching Retransmits with Aya
 
+**Source:** [code/ch07_tcp_receive_path/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch07_tcp_receive_path/kernel/src/main.rs)
+
 ```rust
 // code/ch07_tcp_receive_path/kernel/src/main.rs
-// Observe the receive path: count TCP retransmits per destination with a
-// tracepoint program, and stream a summary event for every retransmit.
+// Observe the receive path: count TCP retransmits per destination, and
+// ship one event per retransmit through the ring buffer.
 #![no_std]
 #![no_main]
 
@@ -80,16 +82,18 @@ use aya_bpf::{
     programs::TracePointContext,
 };
 
+const MAX_DESTS: u32 = 4096;
+// struct sock: skc_daddr sits at offset 32 in the common fields on the
+// kernels this book targets; CO-RE resolves it in production code (Ch.2).
+const SK_DADDR_OFF: usize = 32;
+
 // Per-destination retransmit counter, keyed by dst ip (host byte order).
 #[map]
-static RETRANS: HashMap<u32, u32> = HashMap::with_max_entries(4096, 0);
+static RETRANS: HashMap<u32, u32> = HashMap::with_max_entries(MAX_DESTS, 0);
 
-// One event per retransmit, shipped to userspace through the ring.
 #[repr(C)]
 pub struct RetransEvent {
     pub dst_ip: u32,
-    pub saddr: u32,
-    pub daddr: u32,
     pub ts: u64,
 }
 #[map]
@@ -99,43 +103,33 @@ static EVENTS: RingBuf = RingBuf::with_max_entries(4096, 0);
 // context, with a stable argument block: (sk, skb).
 #[tracepoint]
 pub fn tcp_retransmit_skb(ctx: TracePointContext) -> i32 {
-    // Read the socket pointer (arg 0) and the skb pointer (arg 1) from
-    // the tracepoint block; both are 8-byte pointers at the start.
-    let sk: u64 = unsafe { ctx.read_at(0)? };
-    let _skb: u64 = unsafe { ctx.read_at(8)? };
+    let Ok(dst_ip) = try_retransmit(&ctx) else {
+        return 0; // truncated tracepoint block: nothing to record
+    };
 
-    // Extract the destination address from struct sock. In real code
-    // this uses aya_bpf::bindings::sock with CO-RE relocations
-    // (Chapter 2); the shape - reading fields at known offsets - is
-    // what matters for the model.
-    let dst_ip = unsafe { sk_daddr(&sk) };
-
-    // Count retransmits per destination, then emit one event.
-    let mut n = RETRANS.get(&dst_ip).copied().unwrap_or(0);
-    n += 1;
+    // Count, then emit one event. Both map ops are best-effort.
+    let mut n = RETRANS.get(&dst_ip).unwrap_or_default() + 1;
     let _ = RETRANS.insert(&dst_ip, &mut n, 0);
 
-    if let Ok(entry) = EVENTS.reserve::<RetransEvent>(0) {
-        unsafe {
-            entry.write(RetransEvent {
-                dst_ip,
-                saddr: 0, // simplified; the capstone fills the full tuple
-                daddr: dst_ip,
-                ts: aya_bpf::helpers::bpf_ktime_get_ns(),
-            });
-        }
-        entry.submit(0);
+    let Ok(entry) = EVENTS.reserve::<RetransEvent>(0) else {
+        return 0; // ring full: drop the event, keep counting
+    };
+    unsafe {
+        entry.write(RetransEvent {
+            dst_ip,
+            ts: aya_bpf::helpers::bpf_ktime_get_ns(),
+        });
     }
+    entry.submit(0);
     0
 }
 
-// struct sock stores the destination address in its common (c) fields;
-// the offset is a kernel-version-dependent detail that CO-RE resolves.
-// Simplified here to keep the program readable.
-#[inline(always)]
-unsafe fn sk_daddr(sk: &u64) -> u32 {
-    let p = *sk as *const u8;
-    u32::from_be(*(p.add(32) as *const u32))
+fn try_retransmit(ctx: &TracePointContext) -> Result<u32, i32> {
+    let sk: u64 = unsafe { ctx.read_at(0)? };
+    // Reach the socket's destination field as an unaligned u32 read; the
+    // offset is a kernel-version detail CO-RE resolves in production.
+    let p = (sk as *const u8).add(SK_DADDR_OFF) as *const u32;
+    Ok(u32::from_be(unsafe { p.read_unaligned() }))
 }
 
 #[panic_handler]
@@ -175,6 +169,27 @@ is either your process's read loop, the socket buffer size, or the NIC
 queue of Chapter 1. eBPF sees all three: the socket queues via sockmap
 (Chapter 8), the cgroup's socket usage via cgroup hooks (Chapter 9), and
 the NIC queues via XDP/tc counters.
+
+## Hands-On Lab
+
+```bash
+# 1. Load the retransmit counter on the host.
+cd code/ch07_tcp_receive_path/kernel && cargo build --release --target bpfel-unknown-none
+
+# 2. Induce loss deliberately, then watch the events arrive.
+sudo tc qdisc add dev eth0 root netem loss 10%   # drop 10% of packets
+# (run a download through eth0 - the retransmits fire)
+sudo bpftool map dump name RETRANS               # per-destination counts
+
+# 3. Cross-check with bpftrace - the same tracepoint, one line.
+sudo bpftrace -e 'k:tcp_retransmit_skb { @ = count(); }'
+sudo tc qdisc del dev eth0 root netem            # clean up
+```
+The moment to notice: the tracepoint fires in softirq context, on the
+RSS-assigned CPU, for a connection that may belong to another process.
+That is why observability programs are attached from outside the process
+(Chapters 7, 15).
+
 
 ## Summary
 

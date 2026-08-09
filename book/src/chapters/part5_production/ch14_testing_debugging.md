@@ -101,28 +101,27 @@ redirects the whole investigation from your code to the model underneath.
 The kernel side of an Aya project is hard to unit test directly (it needs
 the kernel), but the *logic* is testable in two ways:
 
+**Source:** [code/ch14_testing_debugging/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch14_testing_debugging/kernel/src/main.rs)
+
 ```rust
 // code/ch14_testing_debugging/kernel/src/main.rs
-// The kernel side, written so its parse logic is testable: the bounds
-// discipline lives in parse.rs, a pure function over a byte slice that
-// compiles into this program AND into the host test harness.
+// The kernel program: a thin shell over the host-testable parse module.
 #![no_std]
 #![no_main]
 
 mod parse;
 
-use aya_bpf::macros::xdp;
-use aya_bpf::programs::XdpContext;
+use aya_bpf::{macros::xdp, programs::XdpContext};
+use aya_bpf::bindings::xdp_action::*;
 
 #[xdp]
 pub fn xdp_parse(ctx: XdpContext) -> u32 {
-    let data = match ctx.data() { Some(d) => d, None => return 2 }; // PASS
-    let end = ctx.data_end();
-    // Slice the frame, reusing the same total function the tests use.
-    let frame = unsafe { core::slice::from_raw_parts(data as *const u8, (end - data) as usize) };
+    let frame = unsafe { parse::frame(ctx.data(), ctx.data_end()) };
+
+    // One pure function call: None means non-TCP or truncated - pass.
     match parse::dst_port(frame) {
-        Some(p) if p == 8080 => 1, // DROP (demo: a rule)
-        _ => 2,                    // PASS
+        Some(port) if port == parse::SERVICE_PORT => XDP_DROP, // demo rule
+        _ => XDP_PASS,
     }
 }
 
@@ -135,28 +134,52 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 The pure function itself lives in `kernel/src/parse.rs` - no panics, no
 BPF, no `no_main` attributes, just the bounds logic:
 
+**Source:** [code/ch14_testing_debugging/kernel/src/parse.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch14_testing_debugging/kernel/src/parse.rs)
+
 ```rust
 // code/ch14_testing_debugging/kernel/src/parse.rs
-// The parse logic as a pure, total function: no panics, no BPF, no kernel.
-// Compiled into the kernel program AND into the host tests, so the bounds
-// discipline is verified before the verifier ever sees it (Chapter 14.4).
-// Returns the dst port if this is an IPv4/TCP frame, None otherwise.
+// Pure, total packet parsing: no unsafe, no kernel calls, no allocation.
+// The program turns (data, data_end) into a slice ONCE, then all parsing
+// is ordinary slice logic - bounds-checked, idiomatic, host-testable.
+// The same module is exercised by `cargo test` on the host (Ch.14).
+use core::mem::size_of;
+
+// Build a slice over the DMA'd frame. The verifier accepts this because
+// the length is derived from data_end - data (Ch.2's bounds discipline).
+#[inline(always)]
+pub unsafe fn frame<'a>(start: usize, end: usize) -> &'a [u8] {
+    debug_assert!(end >= start, "data_end must not precede data");
+    core::slice::from_raw_parts(start as *const u8, end - start)
+}
+
+#[inline(always)]
+pub fn u8_at(f: &[u8], off: usize) -> Option<u8> {
+    f.get(off).copied()
+}
+
+#[inline(always)]
+pub fn u16_be(f: &[u8], off: usize) -> Option<u16> {
+    let s = f.get(off..off + size_of::<u16>())?;
+    Some(u16::from_be_bytes([s[0], s[1]]))
+}
+
+#[inline(always)]
+pub fn u32_be(f: &[u8], off: usize) -> Option<u32> {
+    let s = f.get(off..off + size_of::<u32>())?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+// ---- Chapter 14's testable core: the parse logic, pure and total --------
+
+pub const ETH_IP: usize = 14 + 20;
+pub const SERVICE_PORT: u16 = 8080;
+
+/// Returns the dst port for an IPv4/TCP frame, None otherwise.
 pub fn dst_port(frame: &[u8]) -> Option<u16> {
-    const ETH_HDR: usize = 14;
-    const IP_HDR: usize = 20;
-    // The bounds checks that the verifier demands, in slice form.
-    if frame.len() < ETH_HDR + IP_HDR + 2 {
-        return None; // too short to hold eth+ip+tcp-port
-    }
-    // Ethertype must be IPv4 (0x0800, big-endian on the wire).
-    if frame[12] != 0x08 || frame[13] != 0x00 {
+    if u16_be(frame, 12)? != 0x0800 || u8_at(frame, 14 + 9)? != 6 {
         return None;
     }
-    // Protocol byte must be TCP (6).
-    if frame[ETH_HDR + 9] != 6 {
-        return None;
-    }
-    Some(u16::from_be([frame[ETH_HDR + IP_HDR + 2], frame[ETH_HDR + IP_HDR + 3]]))
+    u16_be(frame, ETH_IP + 2)
 }
 ```
 
@@ -166,35 +189,40 @@ compiled into the kernel program *and* into a native test binary (the
 `#[cfg(test)]` module in the same crate, or a `tests/` integration test
 against the `common` crate). The rejection tests are then ordinary Rust:
 
+**Source:** [code/ch14_testing_debugging/kernel/tests/parse.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch14_testing_debugging/kernel/tests/parse.rs)
+
 ```rust
 // code/ch14_testing_debugging/kernel/tests/parse.rs
-// Tests run on the host, exercising the exact bounds logic the kernel
-// side will run. No kernel, no BPF - just the slice function.
+// Host-run tests against the EXACT module the kernel program uses.
+// No kernel, no BPF - the verifier's bounds discipline, checked by the
+// Rust test harness first (Ch.14.4).
 #[path = "../src/parse.rs"]
 mod parse;
 
+fn tcp_frame(dport: u16) -> Vec<u8> {
+    let mut f = vec![0u8; parse::ETH_IP + 8];
+    f[12..14].copy_from_slice(&0x0800u16.to_be_bytes()); // IPv4
+    f[14 + 9] = 6;                                      // TCP
+    f[parse::ETH_IP + 2..parse::ETH_IP + 4].copy_from_slice(&dport.to_be_bytes());
+    f
+}
+
 #[test]
 fn rejects_truncated_frames() {
-    // A frame cut mid-IP-header must be rejected, not panic.
-    let short = vec![0u8; 14 + 10]; // eth + 10 bytes of IP header
-    assert_eq!(parse::dst_port(&short), None);
+    let short = tcp_frame(8080);
+    assert_eq!(parse::dst_port(&short[..parse::ETH_IP + 1]), None);
 }
 
 #[test]
 fn rejects_non_tcp() {
-    let mut frame = vec![0u8; 14 + 20 + 8];
-    frame[12..14].copy_from_slice(&[0x08, 0x00]); // IPv4
-    frame[14 + 9] = 17;                           // UDP, not TCP
-    assert_eq!(parse::dst_port(&frame), None);
+    let mut f = tcp_frame(8080);
+    f[14 + 9] = 17; // UDP
+    assert_eq!(parse::dst_port(&f), None);
 }
 
 #[test]
 fn finds_tcp_port() {
-    let mut frame = vec![0u8; 14 + 20 + 8];
-    frame[12..14].copy_from_slice(&[0x08, 0x00]);
-    frame[14 + 9] = 6;                            // TCP
-    frame[14 + 20 + 2..14 + 20 + 4].copy_from_slice(&[0x1f, 0x90]); // 8080 BE
-    assert_eq!(parse::dst_port(&frame), Some(8080));
+    assert_eq!(parse::dst_port(&tcp_frame(8080)), Some(8080));
 }
 ```
 
@@ -214,17 +242,23 @@ crosses the boundary must produce exactly the byte layout both sides
 expect, and a `#[test]` that checks `size_of` and offsets catches the
 `#[repr(C)]` mistakes of Chapter 3 before they become map garbage.
 
+**Source:** [code/ch14_testing_debugging/userspace/tests/contract.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch14_testing_debugging/userspace/tests/contract.rs)
+
 ```rust
 // code/ch14_testing_debugging/userspace/tests/contract.rs
 // The contract test: the shared struct's layout is the agreement between
-// kernel and userspace. If this test fails, every map read is garbage.
+// kernel and userspace. If this fails, every map read is garbage (Ch.14.5).
 #[test]
 fn contract_layout_is_stable() {
     use core::mem::{align_of, size_of};
-    // Event struct used by the ring (Chapter 4): fixed size, no padding
-    // surprises, C layout. The magic numbers are the *agreed* layout.
+
+    // The ring event of Chapter 9: fixed size, C layout, no surprises.
     #[repr(C)]
-    struct DenyEvent { dst_ip: u32, proto: u8, ts: u64 }
+    struct DenyEvent {
+        dst_ip: u32,
+        proto: u8,
+        ts: u64,
+    }
     assert_eq!(size_of::<DenyEvent>(), 16);
     assert_eq!(align_of::<DenyEvent>(), 8);
 }
@@ -257,6 +291,26 @@ why production deployments run the loader in a privileged init container
 and the *runtime* (after attach) needs nothing - the maps are updated by
 the control plane, and the data path runs unattended. That separation is
 the security posture of Chapter 15, made operational.
+
+## Hands-On Lab
+
+```bash
+# 1. The tests that need no kernel: run them anywhere.
+cd code/ch14_testing_debugging/kernel
+cargo test -- --nocapture        # parse tests against the pure module
+
+# 2. Break a bound on purpose and watch the test catch it.
+#    (change `ETH_IP + 2` to `ETH_IP + 4` in parse.rs, re-run: the
+#     truncation test fails - that is a verifier rejection, caught first)
+
+# 3. The runtime truth, when the program is loaded.
+sudo bpftool prog list
+sudo bpftool map dump name BACKENDS
+sudo bpftrace -e 'k:tcp_retransmit_skb { @ = count(); }'
+```
+The CI ladder from Section 14.6 in practice: fmt/clippy, host tests,
+kernel load tests on a real runner, benchmark gate - every push.
+
 
 ## Summary
 

@@ -189,6 +189,28 @@ entries** (a backend IP in cluster B instead of cluster A). Whatever the
 cluster looks like, the per-packet work stays "parse, look up, act" - and
 the capstone in Chapter 16 is a miniature of that statement.
 
+## Hands-On Lab
+
+```bash
+# 1. The cluster from the chapter.
+kind create cluster --name ebpf-book
+helm repo add cilium https://helm.cilium.io
+helm install cilium cilium/cilium --namespace kube-system \
+  --set kubeProxyReplacement=true --set hostServices.enabled=true
+
+# 2. The moment of recognition: the hooks of this book, with a daemonset.
+cilium status                      # KubeProxyReplacement: True
+kubectl -n kube-system get pods -l k8s-app=cilium
+sudo bpftool prog list | grep -E 'xdp|sched_cls|sock'
+
+# 3. Watch a Service become a map entry.
+kubectl expose deployment web --port=80
+sudo bpftool map dump | grep -A2 80   # the ClusterIP key appears
+```
+Every line of `bpftool prog list` output corresponds to a chapter in this
+book: `xdp` is Chapter 5, `sched_cls` Chapter 6, `sock` Chapters 8-9.
+
+
 ## Summary
 
 - Cilium is the **agent (control plane) + BPF programs (data plane)**

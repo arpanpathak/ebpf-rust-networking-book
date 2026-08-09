@@ -1,8 +1,8 @@
 // The shared contract: every type that crosses the kernel/userspace
-// boundary lives here, #[repr(C)], fixed-size, one source of truth.
+// boundary lives here, #[repr(C)], fixed-size, one source of truth (Ch.3).
 #![no_std]
 
-// One flow event, shipped through the ring (Chapter 4).
+// One flow event, shipped through the ring (Ch.4).
 #[repr(C)]
 pub struct FlowEvent {
     pub src_ip: u32,      // network byte order, as parsed from the packet
@@ -13,18 +13,17 @@ pub struct FlowEvent {
     pub ts: u64,          // bpf_ktime_get_ns
 }
 
-// The load-balancer table entry (Chapter 5).
+// The load-balancer table entry (Ch.5).
 #[repr(C)]
 pub struct Backend {
     pub ifindex: u32,     // redirect target interface
     pub flags: u32,       // reserved
 }
 
-// The policy entry (Chapters 4, 12): key = dst ip, value = allow(1)/deny(0).
+// The policy entry (Ch.4, 12): key = dst ip, value = allow(1)/deny(0).
 pub type PolicyRule = u8;
 
-// A compile-time check that the contract stays stable (Chapter 14's
-// contract test, run for both sides by the same crate).
+// Compile-time layout check - the contract test of Ch.14, run at build.
 pub const _: () = {
     assert!(core::mem::size_of::<FlowEvent>() == 24);
     assert!(core::mem::align_of::<FlowEvent>() == 8);

@@ -60,73 +60,78 @@ in the group, ingress and egress. The verdict is the familiar one - return
 `1` to allow, `0` to drop - and the program receives the packet plus the
 socket's identity through the context.
 
+**Source:** [code/ch09_cgroup_hooks/kernel/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch09_cgroup_hooks/kernel/src/main.rs)
+
 ```rust
 // code/ch09_cgroup_hooks/kernel/src/main.rs
-// Pod-level egress filtering, cgroup style: allow only connections to a
-// policy table; count and report everything else. The kernel side of a
-// per-pod network policy engine.
+// Pod-level egress filtering, cgroup style: policy map, per-CPU counter,
+// ring events for denials. Fail-open: a missing entry allows (Ch.9.3).
 #![no_std]
 #![no_main]
 
+mod parse;
+
 use aya_bpf::{
-    macros::{map, cgroup_skb},
+    macros::{cgroup_skb, map},
     maps::{HashMap, PerCpuArray, RingBuf},
     programs::CgroupSkbContext,
 };
 
-// The policy: key = (dst ip) and the value says allow (1) or deny (0).
-#[map]
-static POLICY: HashMap<u32, u8> = HashMap::with_max_entries(1024, 0);
+const MAX_POLICY: u32 = 1024;
+const XDP_VERDICT_ALLOW: i32 = 1;
 
-// Counters: per-interface index, per-CPU, so the hot path never contends.
+// The policy: key = dst ip, value = allow (1) / deny (0).
+#[map]
+static POLICY: HashMap<u32, u8> = HashMap::with_max_entries(MAX_POLICY, 0);
+
+// Hot counter: per-CPU slots, no contention.
 #[map]
 static PKTS: PerCpuArray<u64> = PerCpuArray::with_max_entries(8, 0);
 
-// One event per denied packet, shipped to the control plane.
 #[repr(C)]
-pub struct DenyEvent { pub dst_ip: u32, pub proto: u8, pub ts: u64 }
+pub struct DenyEvent {
+    pub dst_ip: u32,
+    pub ts: u64,
+}
 #[map]
 static DENIES: RingBuf = RingBuf::with_max_entries(2048, 0);
 
-// BPF_F_INGRESS-like direction comes from the attach type, not the
-// program; this program handles egress (a send on a group socket).
 #[cgroup_skb]
 pub fn egress_filter(ctx: CgroupSkbContext) -> i32 {
-    // Bounds check first, as always: eth header + IPv4 header.
-    let data = match ctx.data() { Some(d) => d, None => return 1 };
-    let end = ctx.data_end();
-    const ETH_IP: usize = 14 + 20;
-    if data + ETH_IP > end {
-        return 1; // truncated: allow, the stack will handle it
-    }
+    let Some(start) = ctx.data() else {
+        return XDP_VERDICT_ALLOW; // no frame: allow, the stack decides
+    };
+    let frame = unsafe { parse::frame(start, ctx.data_end()) };
 
-    // Protocol byte and dst ip from the IPv4 header.
-    let proto = unsafe { *((data as *const u8).add(14 + 9)) };
-    let dst_ip = u32::from_be(unsafe { *((data as *const u8).add(14 + 16) as *const u32) });
-
-    // Count everything, then apply policy.
     if let Some(slot) = PKTS.get_ptr_mut(0) {
         unsafe { *slot += 1 };
     }
 
+    // Fail-open: allow anything not explicitly denied.
+    let Some(dst_ip) = parse::dst_ip(frame) else {
+        return XDP_VERDICT_ALLOW;
+    };
     match POLICY.get(&dst_ip) {
-        Some(1) => 1,                 // allowlisted destination
+        Some(parse::ALLOW) => XDP_VERDICT_ALLOW,
         Some(_) => {
-            // Denied: emit an event and drop.
-            if let Ok(entry) = DENIES.reserve::<DenyEvent>(0) {
-                unsafe {
-                    entry.write(DenyEvent {
-                        dst_ip,
-                        proto,
-                        ts: aya_bpf::helpers::bpf_ktime_get_ns(),
-                    });
-                }
-                entry.submit(0);
-            }
+            emit_deny(dst_ip);
             0 // drop
         }
-        None => 1,                    // fail-open: not in policy, allow
+        None => XDP_VERDICT_ALLOW,
     }
+}
+
+fn emit_deny(dst_ip: u32) {
+    let Ok(entry) = DENIES.reserve::<DenyEvent>(0) else {
+        return; // ring full: the drop already happened, skip the event
+    };
+    unsafe {
+        entry.write(DenyEvent {
+            dst_ip,
+            ts: aya_bpf::helpers::bpf_ktime_get_ns(),
+        });
+    }
+    entry.submit(0);
 }
 
 #[panic_handler]
@@ -181,32 +186,35 @@ attach the program with the right type, and the program now governs that
 pod. Aya's `CgroupSkb` and friends attach to an open cgroup fd; the
 userspace side resolves the path, attaches, and fills the policy maps:
 
+**Source:** [code/ch09_cgroup_hooks/userspace/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch09_cgroup_hooks/userspace/src/main.rs)
+
 ```rust
 // code/ch09_cgroup_hooks/userspace/src/main.rs
 // Attach the egress filter to a pod's cgroup and fill its policy.
-use aya::programs::CgroupSkb;
-use aya::Ebpf;
+use aya::{maps::HashMap, programs::CgroupSkb, Ebpf};
 use std::error::Error;
 use std::fs::File;
 
+const KERNEL_ELF: &[u8] =
+    include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel");
+const DEFAULT_CGROUP: &str = "/sys/fs/cgroup/kubepods/pod-demo";
+const ALLOWED_DST: u32 = 0x0a00_0001; // 10.0.0.1
+const ALLOW: u8 = 1;
+
 fn main() -> Result<(), Box<dyn Error>> {
-    // The pod's cgroup, e.g. the one kind or containerd created for it.
-    let cgroup_path = std::env::args().nth(1)
-        .unwrap_or_else(|| "/sys/fs/cgroup/kubepods/pod-demo".into());
+    let cgroup_path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_CGROUP.to_string());
     let cgroup = File::open(&cgroup_path)?;
 
-    let mut ebpf = Ebpf::load(include_bytes!("../../kernel/target/bpfel-unknown-none/release/kernel"))?;
+    let mut ebpf = Ebpf::load(KERNEL_ELF)?;
     let prog: &mut CgroupSkb = ebpf.program_mut("egress_filter")?.try_into()?;
     prog.load()?;
-    // Attach for egress. The same program object can attach to ingress
-    // with a second link - direction is an attach-time property.
     prog.attach(cgroup.try_clone()?, aya::programs::CgroupSkbAttachType::Egress)?;
     println!("egress filter attached to {cgroup_path}");
 
-    // Policy: allow 10.0.0.0/24-ish by explicit entries; fail-open for
-    // everything else (the kernel side's None arm).
-    let mut policy: aya::maps::HashMap<_, u32, u8> = ebpf.map_mut("POLICY")?.try_into()?;
-    policy.insert(0x0a000001, 1, 0)?; // 10.0.0.1 allowed
+    let mut policy: HashMap<_, u32, u8> = ebpf.map_mut("POLICY")?.try_into()?;
+    policy.insert(ALLOWED_DST, ALLOW, 0)?;
     println!("policy: 10.0.0.1 allowed, everything else passes (fail-open)");
     Ok(())
 }
@@ -216,6 +224,27 @@ That is the complete per-pod data path: the cgroup scopes the program, the
 map carries the policy, the ring reports the denials. Chapter 12 shows
 Cilium scaling this from one pod to a whole cluster - but the primitive is
 exactly the one you just attached.
+
+## Hands-On Lab
+
+```bash
+# 1. Create a scratch cgroup and run a shell inside it.
+sudo mkdir -p /sys/fs/cgroup/demo && echo $$ | sudo tee /sys/fs/cgroup/demo/cgroup.procs
+
+# 2. Attach the egress filter to it and fill the policy.
+cd code/ch09_cgroup_hooks/kernel && cargo build --release --target bpfel-unknown-none
+cd ../userspace && sudo cargo run --release -- /sys/fs/cgroup/demo
+
+# 3. Prove the scope: traffic from the cgroup is filtered, traffic
+#    outside it is not.
+curl -s http://10.0.0.1/ >/dev/null    # inside the cgroup: allowed
+# add a deny rule for 10.0.0.2, then curl it from inside: dropped + event
+sudo bpftool map dump name DENIES
+```
+The fail-open property is worth testing on purpose: delete the policy map
+entry and confirm the pod's traffic still flows. A policy engine that
+black-holes on an empty table is a network incident waiting to happen.
+
 
 ## Summary
 

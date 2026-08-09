@@ -8,19 +8,18 @@ use aya_bpf::{
 };
 use aya_bpf::bindings::bpf_msg_action::*;
 
-// Key = connection id, value = the peer socket (both directions in the
-// same map under distinct keys, filled by the control plane).
+const MAX_CONNS: u32 = 65536;
+
 #[map]
-static CONNS: SockHash<u32> = SockHash::with_max_entries(65536, 0);
+static CONNS: SockHash<u32> = SockHash::with_max_entries(MAX_CONNS, 0);
 
 #[sk_msg]
 pub fn msg_redirect(ctx: SkMsgContext) -> i32 {
     let conn_id = unsafe { ctx.cb(0) as u32 };
-
     let rc = unsafe {
         aya_bpf::helpers::bpf_msg_redirect_hash(
-            &ctx as *const SkMsgContext as *const _,
-            &CONNS as *const _ as *const _,
+            &mut ctx as *mut SkMsgContext as *mut _,
+            &mut CONNS as *mut SockHash<u32> as *mut _,
             &conn_id as *const u32 as *const _,
             0,
         )

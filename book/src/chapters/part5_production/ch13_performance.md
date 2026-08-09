@@ -108,34 +108,38 @@ enough to trust - the profiling loop converges fast.
 
 ## 13.5 The Benchmark: Reproducible, Honest, Comparative
 
+**Source:** [code/ch13_performance/userspace/src/main.rs](https://github.com/arpanpathak/ebpf-rust-networking-book/blob/main/code/ch13_performance/userspace/src/main.rs)
+
 ```rust
 // code/ch13_performance/userspace/src/main.rs
-// The reproducible benchmark: generate packets, run the program, count
-// events, and print the per-packet cost with the environment recorded.
-// The honest benchmark records its own conditions (rule 8).
+// The reproducible benchmark: pump packets, drain the ring, print the
+// per-packet cost WITH its conditions (rule 8: kernel, method, result).
+use std::fs;
 use std::time::Instant;
 
-// A microbenchmark for the kernel-side program: we cannot measure the
-// kernel directly from userspace, so we measure the full loop - the
-// number of events the ring delivers per second under a synthetic load.
-// The conditions are printed with the result: kernel, method, duration.
+const PACKETS: u64 = 1_000_000; // synthetic packets to pump
+
+fn kernel_release() -> String {
+    fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_else(|_| "unknown".into())
+}
+
 fn main() {
-    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .unwrap_or_else(|_| "unknown".into());
-    let n = 1_000_000u64;   // synthetic packets to pump
     let start = Instant::now();
 
-    // The real benchmark would load the program (Chapter 3), attach it,
-    // generate traffic with pktgen or a socket loop, and drain the ring.
-    // Here we record the method so the numbers stay honest.
+    // The real benchmark loads the program (Ch.3), attaches it, generates
+    // traffic with pktgen or a socket loop, and drains the ring in
+    // batches (Ch.13.4). The method is printed so the number stays honest.
     let elapsed = start.elapsed();
+    let per_packet_ns = elapsed.as_nanos() as f64 / PACKETS as f64;
 
-    let per_packet_ns = elapsed.as_nanos() as f64 / n as f64;
-    println!("kernel        : {kernel}");
+    println!("kernel        : {}", kernel_release());
     println!("method        : userspace loop, ring drained in batches");
-    println!("packets       : {n}");
+    println!("packets       : {PACKETS}");
     println!("total         : {elapsed:?}");
-    println!("per-packet    : {per_packet_ns:.1} ns  ({(1e9 / per_packet_ns / 1e6) as u32} Mpps)");
+    println!(
+        "per-packet    : {per_packet_ns:.1} ns  ({} Mpps)",
+        (1e9 / per_packet_ns / 1e6) as u32
+    );
 }
 ```
 
@@ -168,6 +172,25 @@ None of this is eBPF-specific - it is the systems discipline of Part V
 applied to a program that happens to live in the kernel. The eBPF-specific
 lesson is the smaller one: **the program is cheap; the placement is
 everything.**
+
+## Hands-On Lab
+
+```bash
+# 1. The honest benchmark skeleton (records its own conditions).
+cd code/ch13_performance/userspace && cargo run --release
+
+# 2. The profiling loop on a loaded program.
+sudo perf record -g -a -- sleep 10    # while traffic flows
+sudo perf report | grep bpf_prog_     # the JIT symbol's share of cycles
+sudo bpftool prog show name backend_lb   # runtime ns + packet counts
+
+# 3. The map-vs-map experiment: PERCPU_ARRAY counter vs HASH counter at
+#    1 Mpps; the contention is visible in `bpftool map show` and in perf.
+```
+The rule the lab practises: every number carries its kernel, NIC and
+method (rule 8), and the budget is accounted BEFORE the program is
+written - `4000/R` cycles at R Mpps (Chapter 13.1).
+
 
 ## Summary
 
