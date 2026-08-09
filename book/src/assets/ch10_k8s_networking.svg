@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">KUBERNETES NETWORKING: THE TRANSLATION PROBLEM</text>
+
+  <!-- ===== The four promises ===== -->
+  <rect x="60" y="64" width="840" height="100" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="480" y="86" text-anchor="middle" fill="#7fdbca" font-size="14" font-weight="bold">THE FOUR PROMISES (K8s networking model)</text>
+  <text x="480" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">1. every pod gets a unique cluster-wide IP       2. pod-to-pod, no NAT</text>
+  <text x="480" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">3. every pod reaches every service                4. the pod's view is flat</text>
+  <text x="480" y="148" text-anchor="middle" fill="#637777" font-size="13">CNI keeps the promise: veth + IP + routes per pod - routing-based or overlay-based</text>
+
+  <!-- ===== CNI ===== -->
+  <rect x="60" y="180" width="400" height="100" rx="10" fill="#0b2942" stroke="#c792ea" stroke-width="2"/>
+  <text x="260" y="204" text-anchor="middle" fill="#c792ea" font-size="14" font-weight="bold">ROUTING CNI (Calico/Cilium)</text>
+  <text x="260" y="226" text-anchor="middle" fill="#d6deeb" font-size="13">real IPs + host routes</text>
+  <text x="260" y="246" text-anchor="middle" fill="#d6deeb" font-size="13">no encapsulation tax</text>
+  <text x="260" y="266" text-anchor="middle" fill="#d6deeb" font-size="13">fabric must be route-aware</text>
+
+  <rect x="500" y="180" width="400" height="100" rx="10" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="700" y="204" text-anchor="middle" fill="#ffcb8b" font-size="14" font-weight="bold">OVERLAY CNI (Flannel/VXLAN)</text>
+  <text x="700" y="226" text-anchor="middle" fill="#d6deeb" font-size="13">tunnel pod traffic (VXLAN)</text>
+  <text x="700" y="246" text-anchor="middle" fill="#d6deeb" font-size="13">works on any fabric</text>
+  <text x="700" y="266" text-anchor="middle" fill="#d6deeb" font-size="13">header overhead per packet</text>
+
+  <!-- ===== Service path ===== -->
+  <rect x="60" y="296" width="840" height="120" rx="10" fill="#01111f" stroke="#f78c6c" stroke-width="2"/>
+  <text x="480" y="318" text-anchor="middle" fill="#f78c6c" font-size="14" font-weight="bold">THE SERVICE: A RULE, NOT A NETWORK OBJECT (kube-proxy iptables walk)</text>
+  <text x="480" y="342" text-anchor="middle" fill="#d6deeb" font-size="13">pod -> ClusterIP 10.96.0.10 -> KUBE-SERVICES -> KUBE-SVC-XXXX (one per service)</text>
+  <text x="480" y="362" text-anchor="middle" fill="#d6deeb" font-size="13">-> KUBE-SEP-YYYY (one per endpoint) -> DNAT to pod-a -> FORWARD -> veth</text>
+  <text x="480" y="382" text-anchor="middle" fill="#d6deeb" font-size="13">linear chains, walked on the FIRST packet of every connection</text>
+  <text x="480" y="402" text-anchor="middle" fill="#637777" font-size="13">iptables mode -> IPVS mode (hash tables) -> eBPF maps (next chapter)</text>
+
+  <!-- ===== The eBPF thesis ===== -->
+  <rect x="60" y="432" width="840" height="68" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="480" y="454" text-anchor="middle" fill="#addb67" font-size="14" font-weight="bold">THE eBPF THESIS: THE SAME DECISION AS A HASH LOOKUP IN A BPF MAP</text>
+  <text x="480" y="478" text-anchor="middle" fill="#d6deeb" font-size="13">one lookup, O(1), before netfilter - control plane compiles, data plane executes</text>
+  <text x="480" y="494" text-anchor="middle" fill="#637777" font-size="13">kube-proxy = userspace agent pushing rules; Cilium = BPF maps as compiled truth (Ch.11)</text>
+</svg>

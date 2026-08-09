@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">TESTING & DEBUGGING: TAME THE VERIFIER, THEN SHIP</text>
+
+  <!-- ===== The rejection ===== -->
+  <rect x="60" y="64" width="840" height="96" rx="10" fill="#01111f" stroke="#f78c6c" stroke-width="2"/>
+  <text x="480" y="86" text-anchor="middle" fill="#f78c6c" font-size="15" font-weight="bold">READ THE REJECTION LIKE A COMPILER ERROR</text>
+  <text x="480" y="110" text-anchor="middle" fill="#d6deeb" font-size="13">12: (71) r1 = *(u8 *)(r2 + 20)   R2=pkt(off=14,r=14,imm=0)</text>
+  <text x="480" y="130" text-anchor="middle" fill="#d6deeb" font-size="13">invalid access to packet, off=20 size=1, R2 has only 14 bytes readable</text>
+  <text x="480" y="150" text-anchor="middle" fill="#637777" font-size="13">the register states name the missing proof - add the bounds check before the access</text>
+
+  <!-- ===== The toolchain ===== -->
+  <rect x="60" y="176" width="840" height="110" rx="10" fill="#0b2942" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="198" text-anchor="middle" fill="#c792ea" font-size="15" font-weight="bold">THE TOOLCHAIN: THREE TRUTHS, IN ORDER</text>
+  <rect x="80" y="216" width="240" height="56" rx="8" fill="#01111f" stroke="#82aaff" stroke-width="2"/>
+  <text x="200" y="238" text-anchor="middle" fill="#82aaff" font-size="13" font-weight="bold">bpftool (runtime truth)</text>
+  <text x="200" y="258" text-anchor="middle" fill="#d6deeb" font-size="12">prog list, map dump, jited</text>
+  <rect x="360" y="216" width="240" height="56" rx="8" fill="#01111f" stroke="#addb67" stroke-width="2"/>
+  <text x="480" y="238" text-anchor="middle" fill="#addb67" font-size="13" font-weight="bold">bpftrace (the premise)</text>
+  <text x="480" y="258" text-anchor="middle" fill="#d6deeb" font-size="12">confirm the kernel model first</text>
+  <rect x="640" y="216" width="240" height="56" rx="8" fill="#01111f" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="760" y="238" text-anchor="middle" fill="#ffcb8b" font-size="13" font-weight="bold">perf (the profile)</text>
+  <text x="760" y="258" text-anchor="middle" fill="#d6deeb" font-size="12">where the cycles went (Ch.13)</text>
+  <text x="480" y="280" text-anchor="middle" fill="#637777" font-size="13">a program that "does nothing" is usually a map lookup miss - bpftool map dump shows it</text>
+
+  <!-- ===== Testable design ===== -->
+  <rect x="60" y="302" width="840" height="100" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="480" y="324" text-anchor="middle" fill="#7fdbca" font-size="15" font-weight="bold">THE TESTABLE DESIGN: PACKET LOGIC = PURE FUNCTION OVER A SLICE</text>
+  <text x="480" y="348" text-anchor="middle" fill="#d6deeb" font-size="13">dst_port(frame: &[u8]) -> Option<u16>  -  compiled into the kernel program AND the tests</text>
+  <text x="480" y="368" text-anchor="middle" fill="#d6deeb" font-size="13">host tests: truncated frames, wrong proto, the exact bounds logic - no kernel needed</text>
+  <text x="480" y="388" text-anchor="middle" fill="#d6deeb" font-size="13">contract test: #[repr(C)] layout is size_of-checked so maps never read garbage</text>
+
+  <!-- ===== CI ===== -->
+  <rect x="60" y="418" width="840" height="74" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="480" y="440" text-anchor="middle" fill="#addb67" font-size="15" font-weight="bold">THE CI LADDER, EVERY PUSH</text>
+  <text x="480" y="464" text-anchor="middle" fill="#d6deeb" font-size="13">fmt + clippy -> host tests (parse + contract) -> kernel load tests on a real runner -> benchmark gate</text>
+  <text x="480" y="484" text-anchor="middle" fill="#637777" font-size="13">loader needs CAP_BPF / CAP_NET_ADMIN (Ch.15); the runtime after attach needs nothing</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="512" text-anchor="middle" fill="#637777" font-size="13">rule: every packet read is preceded, within five lines, by the bounds check that justifies it</text>
+  <text x="480" y="530" text-anchor="middle" fill="#637777" font-size="13">rejections are compiler errors; incidents are rejections nobody ran</text>
+</svg>

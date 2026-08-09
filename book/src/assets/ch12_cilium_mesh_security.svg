@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">CILIUM MESH, SECURITY & HUBBLE: POLICY AS DATA</text>
+
+  <!-- ===== Policy compilation ===== -->
+  <rect x="60" y="64" width="840" height="96" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="480" y="86" text-anchor="middle" fill="#7fdbca" font-size="14" font-weight="bold">NETWORK POLICY: INTENT COMPILED INTO MAP ENTRIES</text>
+  <text x="480" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">labels -> identity (24-bit) -> policy maps keyed by IDENTITY PAIRS, not pod pairs</text>
+  <text x="480" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">per-packet: tuple -> identity lookup -> policy map lookup -> L4 check, all O(1)</text>
+  <text x="480" y="146" text-anchor="middle" fill="#d6deeb" font-size="13">enforced at BOTH ends: egress at the source pod, ingress at the destination pod</text>
+
+  <!-- ===== The two data paths ===== -->
+  <rect x="60" y="176" width="400" height="110" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="260" y="198" text-anchor="middle" fill="#addb67" font-size="14" font-weight="bold">L4: THE DEFAULT (in BPF)</text>
+  <text x="260" y="220" text-anchor="middle" fill="#d6deeb" font-size="13">IP / port / identity checks</text>
+  <text x="260" y="240" text-anchor="middle" fill="#d6deeb" font-size="13">in the tc and sockmap programs</text>
+  <text x="260" y="260" text-anchor="middle" fill="#d6deeb" font-size="13">zero proxy in the path</text>
+  <text x="260" y="278" text-anchor="middle" fill="#637777" font-size="13">free with the maps above</text>
+
+  <rect x="500" y="176" width="400" height="110" rx="10" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="700" y="198" text-anchor="middle" fill="#ffcb8b" font-size="14" font-weight="bold">L7: OPT-IN PER FLOW</text>
+  <text x="700" y="220" text-anchor="middle" fill="#d6deeb" font-size="13">HTTP paths, gRPC methods -</text>
+  <text x="700" y="240" text-anchor="middle" fill="#d6deeb" font-size="13">socket-redirected to per-node Envoy</text>
+  <text x="700" y="260" text-anchor="middle" fill="#d6deeb" font-size="13">ONLY the matching flow, ONLY then</text>
+  <text x="700" y="278" text-anchor="middle" fill="#637777" font-size="13">the proxy is a fallback, not the path</text>
+
+  <!-- ===== mTLS ===== -->
+  <rect x="60" y="302" width="840" height="70" rx="10" fill="#01111f" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="324" text-anchor="middle" fill="#c792ea" font-size="14" font-weight="bold">mTLS WITHOUT THE PROXY TAX</text>
+  <text x="480" y="346" text-anchor="middle" fill="#d6deeb" font-size="13">certificates + handshake = control plane | steady-state encryption = kernel IPsec (XFRM)</text>
+  <text x="480" y="364" text-anchor="middle" fill="#d6deeb" font-size="13">no proxy in the byte path; AES-NI applies; the policy picks the path per flow</text>
+
+  <!-- ===== Hubble ===== -->
+  <rect x="60" y="388" width="840" height="76" rx="10" fill="#0b2942" stroke="#82aaff" stroke-width="2"/>
+  <text x="480" y="410" text-anchor="middle" fill="#82aaff" font-size="14" font-weight="bold">HUBBLE: THE RING BUFFER, SCALED TO A CLUSTER (Ch.4)</text>
+  <text x="480" y="432" text-anchor="middle" fill="#d6deeb" font-size="13">datapath emits flow events -> agent enriches with namespaces/labels/identities</text>
+  <text x="480" y="452" text-anchor="middle" fill="#d6deeb" font-size="13">kernel produces, userspace enriches, humans query - the Ch.4 pattern, productised</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="500" text-anchor="middle" fill="#637777" font-size="13">worst case does not grow with policy size: maps, not rule lists (vs iptables, Ch.10)</text>
+  <text x="480" y="520" text-anchor="middle" fill="#637777" font-size="13">the mesh is not a separate system - the capstone (Ch.16) proves it in miniature</text>
+</svg>

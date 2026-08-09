@@ -1,0 +1,11 @@
+[package]
+name = "ch06_userspace"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aya = "0.13"
+num_cpus = "1.16"
+
+[profile.release]
+opt-level = 3

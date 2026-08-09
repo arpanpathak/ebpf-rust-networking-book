@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">THE TCP RECEIVE PATH: GRO TO recvfrom</text>
+
+  <!-- ===== The stack ===== -->
+  <rect x="60" y="64" width="840" height="56" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="480" y="86" text-anchor="middle" fill="#7fdbca" font-size="15" font-weight="bold">1. GRO: MERGED RUNS ARRIVE</text>
+  <text x="480" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">an skb may represent several wire segments - never assume one skb = one segment</text>
+
+  <rect x="60" y="132" width="840" height="56" rx="10" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="480" y="154" text-anchor="middle" fill="#ffcb8b" font-size="15" font-weight="bold">2. DISPATCH + NETFILTER + CONNTRACK</text>
+  <text x="480" y="176" text-anchor="middle" fill="#d6deeb" font-size="13">ptype tables -> IP -> PREROUTING -> CT entry -> INPUT - the layer Cilium re-maps</text>
+
+  <rect x="60" y="200" width="840" height="56" rx="10" fill="#0b2942" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="222" text-anchor="middle" fill="#c792ea" font-size="15" font-weight="bold">3. TCP PROCESSING (tcp_v4_rcv)</text>
+  <text x="480" y="244" text-anchor="middle" fill="#d6deeb" font-size="13">4-tuple socket lookup, seq/checksum validation, ACKs handled immediately</text>
+
+  <rect x="60" y="268" width="840" height="56" rx="10" fill="#01111f" stroke="#82aaff" stroke-width="2"/>
+  <text x="480" y="290" text-anchor="middle" fill="#82aaff" font-size="15" font-weight="bold">4. SOCKET RECEIVE QUEUE + WAKE</text>
+  <text x="480" y="312" text-anchor="middle" fill="#d6deeb" font-size="13">data queued under the socket lock; a blocked reader is woken</text>
+
+  <rect x="60" y="336" width="840" height="56" rx="10" fill="#01111f" stroke="#f78c6c" stroke-width="2"/>
+  <text x="480" y="358" text-anchor="middle" fill="#f78c6c" font-size="15" font-weight="bold">5. recvfrom: THE COPY (YOUR SYSCALL)</text>
+  <text x="480" y="380" text-anchor="middle" fill="#d6deeb" font-size="13">kernel buffer -> your buffer: one syscall, one copy - the two taxes</text>
+
+  <!-- ===== Observability ===== -->
+  <rect x="60" y="408" width="840" height="70" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="480" y="430" text-anchor="middle" fill="#addb67" font-size="14" font-weight="bold">OBSERVE WITH TRACEPOINTS (Ch.7.3): THE SIGNALS THAT MATTER</text>
+  <text x="480" y="452" text-anchor="middle" fill="#d6deeb" font-size="13">tcp:tcp_retransmit_skb (loss) | sock:inet_sock_set_state (flows - Hubble's backbone)</text>
+  <text x="480" y="470" text-anchor="middle" fill="#d6deeb" font-size="13">skb:kfree_skb (drops + reason) | tcp:tcp_rcv_space_adjust (buffer behaviour)</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="510" text-anchor="middle" fill="#637777" font-size="13">backpressure is the protocol working: a full receive buffer throttles the sender by design</text>
+  <text x="480" y="528" text-anchor="middle" fill="#637777" font-size="13">path cost ~2-10 us end to end; sockmap (Ch.8) removes the socket hop, not the stack</text>
+</svg>

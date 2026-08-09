@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">THE LINUX PACKET RECEIVE PATH: WIRE TO SOCKET</text>
+
+  <!-- ===== NIC ===== -->
+  <rect x="60" y="62" width="840" height="52" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="480" y="84" text-anchor="middle" fill="#7fdbca" font-size="15" font-weight="bold">NIC: DMA INTO RING BUFFERS (25-100 Gb/s)</text>
+  <text x="480" y="104" text-anchor="middle" fill="#d6deeb" font-size="13">no syscall on receive - the bytes arrive in kernel memory by DMA</text>
+
+  <!-- ===== NAPI + GRO ===== -->
+  <rect x="60" y="126" width="370" height="78" rx="10" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="245" y="150" text-anchor="middle" fill="#ffcb8b" font-size="15" font-weight="bold">NAPI POLL + softirq</text>
+  <text x="245" y="174" text-anchor="middle" fill="#d6deeb" font-size="13">interrupts off under load; poll the ring</text>
+  <text x="245" y="194" text-anchor="middle" fill="#d6deeb" font-size="13">in batches; RSS picks the CPU</text>
+
+  <rect x="530" y="126" width="370" height="78" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="715" y="150" text-anchor="middle" fill="#addb67" font-size="15" font-weight="bold">GRO: MERGE SEGMENTS</text>
+  <text x="715" y="174" text-anchor="middle" fill="#d6deeb" font-size="13">back-to-back TCP segments become</text>
+  <text x="715" y="194" text-anchor="middle" fill="#d6deeb" font-size="13">one skb - fewer, bigger packets</text>
+
+  <!-- ===== Protocol dispatch ===== -->
+  <rect x="60" y="216" width="840" height="76" rx="10" fill="#01111f" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="240" text-anchor="middle" fill="#c792ea" font-size="15" font-weight="bold">PROTOCOL DISPATCH + NETFILTER + CONNTRACK</text>
+  <text x="480" y="264" text-anchor="middle" fill="#d6deeb" font-size="13">ptype tables -> IP layer -> netfilter (PREROUTING, CT, INPUT) -> transport lookup</text>
+  <text x="480" y="284" text-anchor="middle" fill="#637777" font-size="13">the layer Cilium reimplements in BPF maps (Chapter 11)</text>
+
+  <!-- ===== Socket queue + syscall ===== -->
+  <rect x="60" y="304" width="370" height="78" rx="10" fill="#0b2942" stroke="#82aaff" stroke-width="2"/>
+  <text x="245" y="328" text-anchor="middle" fill="#82aaff" font-size="15" font-weight="bold">SOCKET RECEIVE QUEUE</text>
+  <text x="245" y="352" text-anchor="middle" fill="#d6deeb" font-size="13">TCP queues the data under the</text>
+  <text x="245" y="372" text-anchor="middle" fill="#d6deeb" font-size="13">socket lock; blocked reader wakes</text>
+
+  <rect x="530" y="304" width="370" height="78" rx="10" fill="#0b2942" stroke="#f78c6c" stroke-width="2"/>
+  <text x="715" y="328" text-anchor="middle" fill="#f78c6c" font-size="15" font-weight="bold">recvfrom: THE LAST COPY</text>
+  <text x="715" y="352" text-anchor="middle" fill="#d6deeb" font-size="13">kernel buffer -> your buffer,</text>
+  <text x="715" y="372" text-anchor="middle" fill="#d6deeb" font-size="13">one syscall per call</text>
+
+  <!-- ===== Userspace ===== -->
+  <rect x="60" y="394" width="840" height="46" rx="10" fill="#01111f" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="480" y="414" text-anchor="middle" fill="#ffcb8b" font-size="15" font-weight="bold">YOUR PROGRAM (userspace): recvfrom returns the bytes</text>
+  <text x="480" y="432" text-anchor="middle" fill="#637777" font-size="13">one syscall + one copy - the two taxes eBPF can remove</text>
+
+  <!-- ===== Hook strip ===== -->
+  <text x="60" y="468" fill="#637777" font-size="13">eBPF hooks:</text>
+  <rect x="150" y="454" width="150" height="30" rx="8" fill="#0b2942" stroke="#7fdbca" stroke-width="2"/>
+  <text x="225" y="474" text-anchor="middle" fill="#7fdbca" font-size="13">XDP (Ch.5)</text>
+  <rect x="312" y="454" width="150" height="30" rx="8" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="387" y="474" text-anchor="middle" fill="#addb67" font-size="13">tc ingress (Ch.6)</text>
+  <rect x="474" y="454" width="184" height="30" rx="8" fill="#0b2942" stroke="#82aaff" stroke-width="2"/>
+  <text x="566" y="474" text-anchor="middle" fill="#82aaff" font-size="12">socket filter + sockmap</text>
+  <rect x="670" y="454" width="180" height="30" rx="8" fill="#0b2942" stroke="#c792ea" stroke-width="2"/>
+  <text x="760" y="474" text-anchor="middle" fill="#c792ea" font-size="13">kprobe / tracepoint</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="512" text-anchor="middle" fill="#637777" font-size="13">cost: XDP drop ~100 ns | tc ~1-5 us | socket path ~2-10 us | the earlier the hook, the cheaper the skip</text>
+  <text x="480" y="530" text-anchor="middle" fill="#637777" font-size="13">budget: 4000/R cycles per packet at R Mpps on a 4 GHz core - Chapter 13 spends it</text>
+</svg>

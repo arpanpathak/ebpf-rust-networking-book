@@ -1,0 +1,12 @@
+[package]
+name = "ch05_kernel"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aya-bpf = "0.13"
+aya-log-ebpf = "0.13"
+
+[profile.release]
+panic = "abort"
+lto = true

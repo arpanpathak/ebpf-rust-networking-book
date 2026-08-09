@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">CGROUP HOOKS: GOVERN EVERY SOCKET IN THE GROUP</text>
+
+  <!-- ===== The cgroup ===== -->
+  <rect x="60" y="64" width="840" height="70" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="480" y="88" text-anchor="middle" fill="#7fdbca" font-size="15" font-weight="bold">A CGROUP = A GROUP OF PROCESSES (ONE POD, IN KUBERNETES)</text>
+  <text x="480" y="110" text-anchor="middle" fill="#d6deeb" font-size="13">attach once by cgroup path; the program sees EVERY socket of EVERY process in it</text>
+  <text x="480" y="128" text-anchor="middle" fill="#637777" font-size="13">the primitive behind per-pod network policy (Cilium, Ch.12)</text>
+
+  <!-- ===== Socket lifecycle hooks ===== -->
+  <rect x="60" y="150" width="840" height="120" rx="10" fill="#0b2942" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="174" text-anchor="middle" fill="#c792ea" font-size="15" font-weight="bold">THE HOOKS, ALONG A SOCKET'S LIFE</text>
+  <rect x="80" y="190" width="180" height="62" rx="8" fill="#01111f" stroke="#82aaff" stroke-width="2"/>
+  <text x="170" y="212" text-anchor="middle" fill="#82aaff" font-size="13" font-weight="bold">SockAddr</text>
+  <text x="170" y="232" text-anchor="middle" fill="#d6deeb" font-size="12">connect/bind rewrite</text>
+  <text x="170" y="248" text-anchor="middle" fill="#d6deeb" font-size="12">socket-level LB</text>
+  <rect x="280" y="190" width="180" height="62" rx="8" fill="#01111f" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="370" y="212" text-anchor="middle" fill="#ffcb8b" font-size="13" font-weight="bold">CgroupSkb</text>
+  <text x="370" y="232" text-anchor="middle" fill="#d6deeb" font-size="12">per-packet filter,</text>
+  <text x="370" y="248" text-anchor="middle" fill="#d6deeb" font-size="12">ingress + egress</text>
+  <rect x="480" y="190" width="180" height="62" rx="8" fill="#01111f" stroke="#addb67" stroke-width="2"/>
+  <text x="570" y="212" text-anchor="middle" fill="#addb67" font-size="13" font-weight="bold">Sock (post_create)</text>
+  <text x="570" y="232" text-anchor="middle" fill="#d6deeb" font-size="12">tag + group limits</text>
+  <text x="570" y="248" text-anchor="middle" fill="#d6deeb" font-size="12">on socket creation</text>
+  <rect x="680" y="190" width="200" height="62" rx="8" fill="#01111f" stroke="#f78c6c" stroke-width="2"/>
+  <text x="780" y="212" text-anchor="middle" fill="#f78c6c" font-size="13" font-weight="bold">Sockopt + Sysctl</text>
+  <text x="780" y="232" text-anchor="middle" fill="#d6deeb" font-size="12">police setsockopt</text>
+  <text x="780" y="248" text-anchor="middle" fill="#d6deeb" font-size="12">and kernel knobs</text>
+
+  <!-- ===== CgroupSkb program ===== -->
+  <rect x="60" y="286" width="840" height="110" rx="10" fill="#01111f" stroke="#82aaff" stroke-width="2"/>
+  <text x="480" y="308" text-anchor="middle" fill="#82aaff" font-size="14" font-weight="bold">CgroupSkb PROGRAM: RETURN 1 = ALLOW, 0 = DROP</text>
+  <text x="480" y="332" text-anchor="middle" fill="#d6deeb" font-size="13">bounds-checked parse (eth+ip) -> policy map lookup -> verdict</text>
+  <text x="480" y="352" text-anchor="middle" fill="#d6deeb" font-size="13">per-CPU counters on the hot path; denied packets emit ring events</text>
+  <text x="480" y="372" text-anchor="middle" fill="#d6deeb" font-size="13">fail-open: a missing policy entry ALLOWS - policy must never kill the pod</text>
+  <text x="480" y="390" text-anchor="middle" fill="#637777" font-size="13">the verdict is per packet; the scope is per group; the policy comes from userspace</text>
+
+  <!-- ===== Attach ===== -->
+  <rect x="60" y="412" width="840" height="66" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="480" y="434" text-anchor="middle" fill="#addb67" font-size="14" font-weight="bold">ATTACH BY CGROUP PATH + TYPE (Egress / Ingress)</text>
+  <text x="480" y="456" text-anchor="middle" fill="#d6deeb" font-size="13">File::open("/sys/fs/cgroup/kubepods/pod-demo") -> prog.attach(fd, Egress)</text>
+  <text x="480" y="474" text-anchor="middle" fill="#637777" font-size="13">direction is an attach-time property: one program object, two links</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="514" text-anchor="middle" fill="#637777" font-size="13">bandwidth = token bucket in BPF maps: state in maps, decision per packet, rates from userspace (Ch.9.5)</text>
+  <text x="480" y="532" text-anchor="middle" fill="#637777" font-size="13">the cgroup is where the kernel learns which process is which - and which group governs it</text>
+</svg>

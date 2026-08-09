@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">THE CAPSTONE: A SERVICE-MESH DATA PATH, THE BOOK ASSEMBLED</text>
+
+  <!-- ===== The three kernel programs ===== -->
+  <rect x="60" y="64" width="270" height="110" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="195" y="86" text-anchor="middle" fill="#7fdbca" font-size="14" font-weight="bold">XDP LOAD BALANCER</text>
+  <text x="195" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">hash 4-tuple -> backend</text>
+  <text x="195" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">via Array map (Ch.5, 4)</text>
+  <text x="195" y="146" text-anchor="middle" fill="#d6deeb" font-size="13">bpf_redirect at line rate</text>
+  <text x="195" y="166" text-anchor="middle" fill="#637777" font-size="13">the Katran pattern</text>
+
+  <rect x="345" y="64" width="270" height="110" rx="10" fill="#01111f" stroke="#f78c6c" stroke-width="2"/>
+  <text x="480" y="86" text-anchor="middle" fill="#f78c6c" font-size="14" font-weight="bold">SOCKMAP MESH</text>
+  <text x="480" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">SK_MSG verdict: redirect</text>
+  <text x="480" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">sends between sockets,</text>
+  <text x="480" y="146" text-anchor="middle" fill="#d6deeb" font-size="13">zero userspace round trip</text>
+  <text x="480" y="166" text-anchor="middle" fill="#637777" font-size="13">the Ch.8 proxy-killer</text>
+
+  <rect x="630" y="64" width="270" height="110" rx="10" fill="#01111f" stroke="#82aaff" stroke-width="2"/>
+  <text x="765" y="86" text-anchor="middle" fill="#82aaff" font-size="14" font-weight="bold">FLOW OBSERVER</text>
+  <text x="765" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">tracepoint -> ring buffer</text>
+  <text x="765" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">one FlowEvent per flow,</text>
+  <text x="765" y="146" text-anchor="middle" fill="#d6deeb" font-size="13">shipped to userspace</text>
+  <text x="765" y="166" text-anchor="middle" fill="#637777" font-size="13">a one-node Hubble (Ch.12)</text>
+
+  <!-- ===== The contract ===== -->
+  <rect x="60" y="190" width="840" height="56" rx="10" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="480" y="212" text-anchor="middle" fill="#ffcb8b" font-size="15" font-weight="bold">ONE COMMON CRATE: #[repr(C)] FlowEvent / Backend / PolicyRule</text>
+  <text x="480" y="234" text-anchor="middle" fill="#d6deeb" font-size="13">one source of truth, both sides compile it, layout checked at compile time (Ch.3, 14)</text>
+
+  <!-- ===== Control plane ===== -->
+  <rect x="60" y="262" width="840" height="76" rx="10" fill="#01111f" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="284" text-anchor="middle" fill="#c792ea" font-size="15" font-weight="bold">THE RUST CONTROL PLANE: LOAD - ATTACH - FILL MAPS - DRAIN RINGS</text>
+  <text x="480" y="306" text-anchor="middle" fill="#d6deeb" font-size="13">Ebpf::load -> Xdp.attach(iface) -> SockMap.attach(MsgVerdict) -> TracePoint.attach</text>
+  <text x="480" y="326" text-anchor="middle" fill="#d6deeb" font-size="13">backends.set(...) -> conns.insert(fd...) -> flows.iterator() - Chapter 3's lifecycle, three times</text>
+
+  <!-- ===== The environment ===== -->
+  <rect x="60" y="354" width="840" height="70" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="480" y="376" text-anchor="middle" fill="#addb67" font-size="15" font-weight="bold">THE ENVIRONMENT: kind + CILIUM, TWO VIEWPOINTS, ONE TRUTH</text>
+  <text x="480" y="398" text-anchor="middle" fill="#d6deeb" font-size="13">kernel viewpoint: bpftool prog list + map dump (Ch.14) | userspace: the FlowEvent stream</text>
+  <text x="480" y="416" text-anchor="middle" fill="#d6deeb" font-size="13">hubble observe is the reference - when the three agree, the capstone is correct</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="466" text-anchor="middle" fill="#637777" font-size="13">measure with Ch.13: pktgen load, perf on the XDP program, ring rate as observer throughput</text>
+  <text x="480" y="486" text-anchor="middle" fill="#637777" font-size="13">extend: Maglev consistent hashing | cgroup policy (Ch.9) | Hubble integration | the daemonset ship</text>
+  <text x="480" y="518" text-anchor="middle" fill="#82aaff" font-size="14" font-weight="bold">"Let me show you the code and the cluster."</text>
+</svg>

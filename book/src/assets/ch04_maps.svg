@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">THE BPF MAP FAMILY: PICK BY ACCESS PATTERN</text>
+
+  <!-- ===== Row 1: HASH + ARRAY ===== -->
+  <rect x="60" y="64" width="410" height="92" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="265" y="86" text-anchor="middle" fill="#7fdbca" font-size="14" font-weight="bold">HASH - key/value lookups</text>
+  <text x="265" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">per-flow state: backends, sessions</text>
+  <text x="265" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">~30-60 ns, can fail - NULL check</text>
+  <text x="265" y="144" text-anchor="middle" fill="#637777" font-size="13">the verifier knows it can fail</text>
+
+  <rect x="490" y="64" width="410" height="92" rx="10" fill="#01111f" stroke="#addb67" stroke-width="2"/>
+  <text x="695" y="86" text-anchor="middle" fill="#addb67" font-size="14" font-weight="bold">ARRAY - indexed tables</text>
+  <text x="695" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">fixed config, counters</text>
+  <text x="695" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">~5-10 ns, cannot fail - no NULL</text>
+  <text x="695" y="144" text-anchor="middle" fill="#637777" font-size="13">the default for anything fixed-size</text>
+
+  <!-- ===== Row 2: PERCPU + LRU ===== -->
+  <rect x="60" y="168" width="410" height="92" rx="10" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="265" y="190" text-anchor="middle" fill="#ffcb8b" font-size="14" font-weight="bold">PERCPU_ARRAY/HASH - hot counters</text>
+  <text x="265" y="212" text-anchor="middle" fill="#d6deeb" font-size="13">one slot per CPU, zero contention</text>
+  <text x="265" y="230" text-anchor="middle" fill="#d6deeb" font-size="13">~5 ns; userspace SUMS the CPUs</text>
+  <text x="265" y="248" text-anchor="middle" fill="#637777" font-size="13">the default for any hot counter</text>
+
+  <rect x="490" y="168" width="410" height="92" rx="10" fill="#0b2942" stroke="#c792ea" stroke-width="2"/>
+  <text x="695" y="190" text-anchor="middle" fill="#c792ea" font-size="14" font-weight="bold">LRU_HASH - bounded tables</text>
+  <text x="695" y="212" text-anchor="middle" fill="#d6deeb" font-size="13">evicts on insert when full</text>
+  <text x="695" y="230" text-anchor="middle" fill="#d6deeb" font-size="13">connection tables that must not grow</text>
+  <text x="695" y="248" text-anchor="middle" fill="#637777" font-size="13">Cilium's CT tables use this</text>
+
+  <!-- ===== Row 3: RINGBUF + SOCKMAP ===== -->
+  <rect x="60" y="272" width="410" height="92" rx="10" fill="#0b2942" stroke="#82aaff" stroke-width="2"/>
+  <text x="265" y="294" text-anchor="middle" fill="#82aaff" font-size="14" font-weight="bold">RINGBUF - event streaming</text>
+  <text x="265" y="316" text-anchor="middle" fill="#d6deeb" font-size="13">lock-free, producer/consumer</text>
+  <text x="265" y="334" text-anchor="middle" fill="#d6deeb" font-size="13">reserve - write - submit</text>
+  <text x="265" y="352" text-anchor="middle" fill="#637777" font-size="13">the default for events (Hubble)</text>
+
+  <rect x="490" y="272" width="410" height="92" rx="10" fill="#0b2942" stroke="#f78c6c" stroke-width="2"/>
+  <text x="695" y="294" text-anchor="middle" fill="#f78c6c" font-size="14" font-weight="bold">SOCKMAP / SOCKHASH - sockets</text>
+  <text x="695" y="316" text-anchor="middle" fill="#d6deeb" font-size="13">values are sockets; redirect</text>
+  <text x="695" y="334" text-anchor="middle" fill="#d6deeb" font-size="13">helpers route between them</text>
+  <text x="695" y="352" text-anchor="middle" fill="#637777" font-size="13">the mesh data path (Ch.8, 16)</text>
+
+  <!-- ===== The contract ===== -->
+  <rect x="60" y="380" width="840" height="76" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="480" y="402" text-anchor="middle" fill="#7fdbca" font-size="14" font-weight="bold">THE CONTRACT: KERNEL WRITES, USERSPACE READS - SAME #[repr(C)] TYPE</text>
+  <text x="480" y="426" text-anchor="middle" fill="#d6deeb" font-size="13">kernel: bpf_map_lookup_elem / bpf_ringbuf_reserve   userspace: map.get() / ring.iterator()</text>
+  <text x="480" y="446" text-anchor="middle" fill="#637777" font-size="13">per-CPU maps read per-CPU: sum across CPUs or events silently vanish (Ch.13)</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="500" text-anchor="middle" fill="#637777" font-size="13">defaults: PERCPU_ARRAY for hot counters | ARRAY for config | HASH for flows | RINGBUF for events</text>
+  <text x="480" y="520" text-anchor="middle" fill="#637777" font-size="13">one composite key beats two lookups; map-in-map namespaces per tenant (Ch.4.6)</text>
+</svg>

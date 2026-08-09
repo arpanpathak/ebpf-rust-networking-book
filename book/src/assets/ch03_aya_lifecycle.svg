@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">AYA: ONE LANGUAGE, TWO WORLDS, ONE CONTRACT</text>
+
+  <!-- ===== Kernel side ===== -->
+  <rect x="60" y="64" width="400" height="150" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="260" y="88" text-anchor="middle" fill="#7fdbca" font-size="15" font-weight="bold">KERNEL CRATE (aya-bpf)</text>
+  <text x="260" y="116" text-anchor="middle" fill="#d6deeb" font-size="13">no_std, no_main, panic = abort</text>
+  <text x="260" y="136" text-anchor="middle" fill="#d6deeb" font-size="13">#[map] + #[xdp] / #[tc] / #[tracepoint]</text>
+  <text x="260" y="156" text-anchor="middle" fill="#d6deeb" font-size="13">compiled to bpfel-unknown-none</text>
+  <text x="260" y="176" text-anchor="middle" fill="#d6deeb" font-size="13">linked with bpf-linker</text>
+  <text x="260" y="204" text-anchor="middle" fill="#637777" font-size="13">cargo build --target bpfel-unknown-none</text>
+
+  <!-- ===== Shared contract ===== -->
+  <rect x="480" y="64" width="420" height="70" rx="10" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="690" y="88" text-anchor="middle" fill="#ffcb8b" font-size="15" font-weight="bold">COMMON CRATE: THE CONTRACT</text>
+  <text x="690" y="112" text-anchor="middle" fill="#d6deeb" font-size="13">#[repr(C)] structs: map keys, values, events</text>
+  <text x="690" y="130" text-anchor="middle" fill="#d6deeb" font-size="13">one source of truth - both sides compile it</text>
+
+  <!-- ===== Userspace ===== -->
+  <rect x="480" y="148" width="420" height="66" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="690" y="170" text-anchor="middle" fill="#addb67" font-size="15" font-weight="bold">USERSPACE CRATE (aya)</text>
+  <text x="690" y="192" text-anchor="middle" fill="#d6deeb" font-size="13">ordinary Rust: Ebpf::load, attach, maps, rings</text>
+  <text x="690" y="210" text-anchor="middle" fill="#d6deeb" font-size="13">include_bytes! of the kernel ELF</text>
+
+  <!-- ===== Lifecycle ===== -->
+  <rect x="60" y="230" width="840" height="140" rx="10" fill="#01111f" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="254" text-anchor="middle" fill="#c792ea" font-size="15" font-weight="bold">THE LIFECYCLE: EVERY STEP IS A Result</text>
+  <rect x="90" y="272" width="150" height="40" rx="8" fill="#0b2942" stroke="#82aaff" stroke-width="2"/>
+  <text x="165" y="297" text-anchor="middle" fill="#82aaff" font-size="13">1. COMPILE</text>
+  <rect x="260" y="272" width="150" height="40" rx="8" fill="#0b2942" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="335" y="297" text-anchor="middle" fill="#ffcb8b" font-size="13">2. LOAD (verifier)</text>
+  <rect x="430" y="272" width="150" height="40" rx="8" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="505" y="297" text-anchor="middle" fill="#addb67" font-size="13">3. ATTACH (hook)</text>
+  <rect x="600" y="272" width="150" height="40" rx="8" fill="#0b2942" stroke="#7fdbca" stroke-width="2"/>
+  <text x="675" y="297" text-anchor="middle" fill="#7fdbca" font-size="13">4. RUN (per pkt)</text>
+  <rect x="770" y="272" width="100" height="40" rx="8" fill="#0b2942" stroke="#f78c6c" stroke-width="2"/>
+  <text x="820" y="297" text-anchor="middle" fill="#f78c6c" font-size="13">5. UNLOAD</text>
+  <text x="480" y="340" text-anchor="middle" fill="#d6deeb" font-size="13">attach keeps the program alive via links - detach is automatic when the process exits</text>
+  <text x="480" y="360" text-anchor="middle" fill="#d6deeb" font-size="13">control plane (before 3) vs data plane (step 4): kept separate, always</text>
+
+  <!-- ===== Attach types ===== -->
+  <rect x="60" y="386" width="840" height="70" rx="10" fill="#0b2942" stroke="#addb67" stroke-width="2"/>
+  <text x="480" y="408" text-anchor="middle" fill="#addb67" font-size="14" font-weight="bold">ATTACH SIGNATURES DIFFER PER PROGRAM TYPE</text>
+  <text x="480" y="430" text-anchor="middle" fill="#d6deeb" font-size="13">Xdp: iface      SchedClassifier: iface + ingress/egress      TracePoint: category.name</text>
+  <text x="480" y="448" text-anchor="middle" fill="#d6deeb" font-size="13">SockMap: map + MsgVerdict      CgroupSkb: cgroup fd + Egress/Ingress      KProbe: function name</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="500" text-anchor="middle" fill="#637777" font-size="13">rule 3.5: #[repr(C)], fixed-size ints (no usize, no String), one source of truth in common/</text>
+  <text x="480" y="520" text-anchor="middle" fill="#637777" font-size="13">a contract mismatch loads fine and reads garbage - the layout test of Ch.14 catches it</text>
+</svg>

@@ -1,0 +1,18 @@
+[book]
+title = "eBPF with Rust: Kernel-Native Networking, Cilium & Kubernetes"
+authors = ["Arpan Pathak"]
+language = "en"
+description = "A first-principles, hands-on guide to writing kernel networking software with eBPF in Rust: the Linux packet path and TCP/IP stack, the eBPF virtual machine, verifier and maps, XDP and tc data planes, sockmap and cgroup hooks, Kubernetes networking with Cilium, and a complete service-mesh data path capstone - every concept defined before use, every line of code commented, every idea drawn."
+
+[output.html]
+mathjax-support = true
+no-section-label = true
+site-url = "https://arpanpathak.github.io/ebpf-rust-networking-book/"
+git-repository-url = "https://github.com/arpanpathak/ebpf-rust-networking-book"
+edit-url-template = "https://github.com/arpanpathak/ebpf-rust-networking-book/edit/main/book/src/{path}"
+default-theme = "navy"
+preferred-dark-theme = "navy"
+additional-css = ["custom.css"]
+
+[output.html.print]
+enable = true

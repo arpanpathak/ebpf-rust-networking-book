@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="'JetBrains Mono','Fira Code','SF Mono',Menlo,Consolas,monospace">
+  <!-- Night Owl background panel -->
+  <rect x="0" y="0" width="960" height="540" rx="12" fill="#011627" stroke="#1d3b53" stroke-width="2"/>
+  <text x="480" y="42" text-anchor="middle" fill="#82aaff" font-size="18" font-weight="bold" letter-spacing="1">CILIUM: THE CLUSTER AS BPF PROGRAMS AND MAPS</text>
+
+  <!-- ===== Control plane ===== -->
+  <rect x="60" y="64" width="400" height="110" rx="10" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="260" y="86" text-anchor="middle" fill="#7fdbca" font-size="14" font-weight="bold">THE AGENT (control plane)</text>
+  <text x="260" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">watches the API server: services,</text>
+  <text x="260" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">endpoints, pods, policies</text>
+  <text x="260" y="146" text-anchor="middle" fill="#d6deeb" font-size="13">compiles intent into BPF programs</text>
+  <text x="260" y="164" text-anchor="middle" fill="#d6deeb" font-size="13">and map entries (Ch.3, scaled)</text>
+
+  <rect x="500" y="64" width="400" height="110" rx="10" fill="#01111f" stroke="#addb67" stroke-width="2"/>
+  <text x="700" y="86" text-anchor="middle" fill="#addb67" font-size="14" font-weight="bold">THE API SERVER (source of truth)</text>
+  <text x="700" y="108" text-anchor="middle" fill="#d6deeb" font-size="13">a Service is created -></text>
+  <text x="700" y="126" text-anchor="middle" fill="#d6deeb" font-size="13">no iptables chain is added -</text>
+  <text x="700" y="146" text-anchor="middle" fill="#d6deeb" font-size="13">a BPF map entry is inserted,</text>
+  <text x="700" y="164" text-anchor="middle" fill="#d6deeb" font-size="13">atomic, visible on next packet</text>
+
+  <!-- ===== The datapath ===== -->
+  <rect x="60" y="190" width="840" height="130" rx="10" fill="#0b2942" stroke="#c792ea" stroke-width="2"/>
+  <text x="480" y="212" text-anchor="middle" fill="#c792ea" font-size="14" font-weight="bold">THE DATA PATH: THE HOOK LADDER OF THIS BOOK, ON EVERY NODE</text>
+  <rect x="80" y="228" width="180" height="76" rx="8" fill="#01111f" stroke="#7fdbca" stroke-width="2"/>
+  <text x="170" y="250" text-anchor="middle" fill="#7fdbca" font-size="13" font-weight="bold">XDP (Ch.5)</text>
+  <text x="170" y="270" text-anchor="middle" fill="#d6deeb" font-size="12">node NIC: LB + filter</text>
+  <text x="170" y="288" text-anchor="middle" fill="#d6deeb" font-size="12">at line rate</text>
+  <rect x="280" y="228" width="180" height="76" rx="8" fill="#01111f" stroke="#ffcb8b" stroke-width="2"/>
+  <text x="370" y="250" text-anchor="middle" fill="#ffcb8b" font-size="13" font-weight="bold">tc (Ch.6)</text>
+  <text x="370" y="270" text-anchor="middle" fill="#d6deeb" font-size="12">veths: per-pod policy,</text>
+  <text x="370" y="288" text-anchor="middle" fill="#d6deeb" font-size="12">routing, LB, VXLAN</text>
+  <rect x="480" y="228" width="180" height="76" rx="8" fill="#01111f" stroke="#82aaff" stroke-width="2"/>
+  <text x="570" y="250" text-anchor="middle" fill="#82aaff" font-size="13" font-weight="bold">cgroup (Ch.9)</text>
+  <text x="570" y="270" text-anchor="middle" fill="#d6deeb" font-size="12">socket-level service</text>
+  <text x="570" y="288" text-anchor="middle" fill="#d6deeb" font-size="12">rewrite at connect</text>
+  <rect x="680" y="228" width="200" height="76" rx="8" fill="#01111f" stroke="#f78c6c" stroke-width="2"/>
+  <text x="780" y="250" text-anchor="middle" fill="#f78c6c" font-size="13" font-weight="bold">sockmap (Ch.8)</text>
+  <text x="780" y="270" text-anchor="middle" fill="#d6deeb" font-size="12">in-kernel socket redirect</text>
+  <text x="780" y="288" text-anchor="middle" fill="#d6deeb" font-size="12">for the mesh</text>
+
+  <!-- ===== Conntrack ===== -->
+  <rect x="60" y="336" width="840" height="80" rx="10" fill="#01111f" stroke="#82aaff" stroke-width="2"/>
+  <text x="480" y="358" text-anchor="middle" fill="#82aaff" font-size="14" font-weight="bold">CONNTRACK IN BPF MAPS, NOT nf_conntrack</text>
+  <text x="480" y="382" text-anchor="middle" fill="#d6deeb" font-size="13">CT entries keyed by 4-tuple record ClusterIP <-> pod IP for reply translation</text>
+  <text x="480" y="402" text-anchor="middle" fill="#637777" font-size="13">the iptables walk becomes: one hash lookup, one map entry, one CT insert</text>
+
+  <!-- ===== Legend ===== -->
+  <text x="480" y="460" text-anchor="middle" fill="#637777" font-size="13">"no kube-proxy" = decisions moved from netfilter chains to BPF maps - O(1), no resync</text>
+  <text x="480" y="480" text-anchor="middle" fill="#637777" font-size="13">the datapath programs (bpf_xdp, bpf_lxc, bpf_sock, bpf_sockmap) map 1:1 to this book</text>
+  <text x="480" y="510" text-anchor="middle" fill="#637777" font-size="13">run it: kind + helm install cilium --set kubeProxyReplacement=true</text>
+  <text x="480" y="528" text-anchor="middle" fill="#637777" font-size="13">then: bpftool prog list shows Ch.5-9 hooks wearing a daemonset (Ch.11.5)</text>
+</svg>
